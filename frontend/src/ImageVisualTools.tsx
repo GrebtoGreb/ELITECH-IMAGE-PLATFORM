@@ -75,6 +75,11 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const sourceName = localSource?.name || initialSourceName || 'source';
   const source = useLoadedImage(sourceUrl);
   const result = localResult;
+  const resultImage = useLoadedImage(result?.src || null);
+  const dimensionsMatch = Boolean(source && resultImage &&
+    source.naturalWidth === resultImage.naturalWidth &&
+    source.naturalHeight === resultImage.naturalHeight);
+  const canCompare = Boolean(source && result && resultImage && dimensionsMatch);
 
   // The preview is scaled, but all stored coordinates remain source-resolution.
   const scale = source
@@ -122,8 +127,12 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Для сравнения выберите изображение JPG, PNG или WEBP.');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Для сравнения выберите фотографию JPG, PNG или WEBP.');
+      return;
+    }
+    if (/(?:^|[_\-\s])(?:edit[_\-\s]?)?mask(?:[_\-\s.]|$)/i.test(file.name)) {
+      setError('Выбран файл маски, а не отредактированное изображение. Загрузите другую версию фотографии.');
       return;
     }
     setLocalResult({ src: URL.createObjectURL(file), name: file.name });
@@ -259,15 +268,29 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <button type="button" className={compareFit === 'contain' ? 'active' : ''} onClick={() => setCompareFit('contain')}>Вписать целиком</button>
             <button type="button" className={compareFit === 'cover' ? 'active' : ''} onClick={() => setCompareFit('cover')}>Заполнить область</button>
           </div>
-          <div className="visual-compare">
-            {sourceUrl && result ? (
+          {source && resultImage && !dimensionsMatch && (
+            <div className="visual-warning" role="alert">
+              Размеры не совпадают: оригинал {source.naturalWidth} × {source.naturalHeight} px,
+              результат {resultImage.naturalWidth} × {resultImage.naturalHeight} px.
+              Точное сравнение заблокировано. Выберите изображение с тем же разрешением.
+            </div>
+          )}
+          <div className="visual-stage-meta">
+            <span>Оригинал: {source ? `${source.naturalWidth} × ${source.naturalHeight} px` : 'не загружен'}</span>
+            <span>Результат: {resultImage ? `${resultImage.naturalWidth} × ${resultImage.naturalHeight} px` : 'не загружен'}</span>
+          </div>
+          <div className="visual-compare" style={canCompare ? {
+            aspectRatio: `${source!.naturalWidth} / ${source!.naturalHeight}`,
+            height: 'auto', minHeight: 0,
+          } : undefined}>
+            {canCompare ? (
               <ReactCompareSlider
-                itemOne={<ReactCompareSliderImage src={sourceUrl} alt="Оригинал" style={{ objectFit: compareFit }} />}
-                itemTwo={<ReactCompareSliderImage src={result.src} alt="Результат" style={{ objectFit: compareFit }} />}
+                itemOne={<ReactCompareSliderImage src={sourceUrl!} alt="Оригинал" style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
+                itemTwo={<ReactCompareSliderImage src={result!.src} alt="Результат" style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
                 defaultPosition={50}
-                style={{ width: '100%', height: '100%' }}
+                style={{ width: '100%', height: '100%', aspectRatio: 'inherit' }}
               />
-            ) : <div className="visual-no-image"><ImagePlus size={28}/> Выберите оригинал и результат для сравнения</div>}
+            ) : <div className="visual-no-image"><ImagePlus size={28}/> {source && resultImage && !dimensionsMatch ? 'Изображения имеют разные размеры' : 'Выберите оригинал и результат для сравнения'}</div>}
           </div>
           <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — результат</span></div>
           <p className="visual-hint">Режим «Вписать целиком» сохраняет всё изображение в окне, «Заполнить область» может обрезать края. Перемещайте разделитель для сравнения. Это только визуальная проверка; пиксельный QC и разрешение на публикацию выполняются отдельно.</p>
