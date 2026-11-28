@@ -52,3 +52,18 @@
 - [ ] Batch jobs
 - [ ] Role-based access
 - [ ] Controlled UPDATE gate; never publish automatically after generation
+
+
+## Experimental visual tools — feature/image-visual-tools
+- [x] React 18-compatible Konva canvas mask editor
+- [x] Rectangular allow/protect regions and undo/reset
+- [x] Native-resolution binary PNG mask export (white=allowed, black=protected)
+- [x] Before/after interactive comparison via react-compare-slider
+- [x] Local file selection; optionally reuse the image selected in Workspace
+- [ ] Local Mac acceptance test
+- [ ] Precise polygon/brush mask tools
+- [ ] Backend mask storage and job association
+- [ ] Automatic QC using ELITECH IMAGE QC ENGINE
+- [ ] Human approval for publication
+
+This work is isolated on a feature branch and does not send images to providers or modify stored job originals.
