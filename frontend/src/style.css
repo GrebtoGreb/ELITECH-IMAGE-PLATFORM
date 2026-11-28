@@ -133,3 +133,5 @@
 .visual-hint{margin:15px 0 0;color:#999ba3;font-size:10px;line-height:1.8}
 @media(max-width:1050px){.visual-grid{grid-template-columns:1fr}.visual-compare{height:480px}}
 @media(max-width:600px){.visual-tools{padding-top:30px}.visual-panel{padding:14px}.visual-compare{height:340px}.visual-picker{align-items:flex-start}.main-nav{flex-wrap:wrap;justify-content:flex-end}}
+
+.visual-warning{background:#362125;border:1px solid #884047;color:#ffccd0;border-radius:7px;padding:12px 14px;font-size:11px;line-height:1.7;margin:10px 0}
