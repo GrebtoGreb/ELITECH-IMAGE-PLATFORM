@@ -41,6 +41,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
   const [tool, setTool] = useState<Tool>('allow');
+  const [compareFit, setCompareFit] = useState<'contain' | 'cover'>('contain');
   const [regions, setRegions] = useState<Region[]>([]);
   const [draft, setDraft] = useState<Region | null>(null);
   const [containerWidth, setContainerWidth] = useState(700);
@@ -254,18 +255,22 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <label>Загрузить результат<input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadResult}/></label>
             <span>{result?.name || 'Результат ещё не выбран'}</span>
           </div>
+          <div className="visual-toolbar visual-compare-modes" role="group" aria-label="Масштаб изображения при сравнении">
+            <button type="button" className={compareFit === 'contain' ? 'active' : ''} onClick={() => setCompareFit('contain')}>Вписать целиком</button>
+            <button type="button" className={compareFit === 'cover' ? 'active' : ''} onClick={() => setCompareFit('cover')}>Заполнить область</button>
+          </div>
           <div className="visual-compare">
             {sourceUrl && result ? (
               <ReactCompareSlider
-                itemOne={<ReactCompareSliderImage src={sourceUrl} alt="Оригинал" />}
-                itemTwo={<ReactCompareSliderImage src={result.src} alt="Результат" />}
+                itemOne={<ReactCompareSliderImage src={sourceUrl} alt="Оригинал" style={{ objectFit: compareFit }} />}
+                itemTwo={<ReactCompareSliderImage src={result.src} alt="Результат" style={{ objectFit: compareFit }} />}
                 defaultPosition={50}
                 style={{ width: '100%', height: '100%' }}
               />
             ) : <div className="visual-no-image"><ImagePlus size={28}/> Выберите оригинал и результат для сравнения</div>}
           </div>
           <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — результат</span></div>
-          <p className="visual-hint">Перемещайте разделитель, чтобы сравнить изображения. Это только визуальная проверка; пиксельный QC и разрешение на публикацию выполняются отдельно.</p>
+          <p className="visual-hint">Режим «Вписать целиком» сохраняет всё изображение в окне, «Заполнить область» может обрезать края. Перемещайте разделитель для сравнения. Это только визуальная проверка; пиксельный QC и разрешение на публикацию выполняются отдельно.</p>
         </section>
       </div>
     </section>
