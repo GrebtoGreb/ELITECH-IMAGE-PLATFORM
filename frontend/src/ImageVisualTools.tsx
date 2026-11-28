@@ -259,7 +259,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
               <ReactCompareSlider
                 itemOne={<ReactCompareSliderImage src={sourceUrl} alt="Оригинал" />}
                 itemTwo={<ReactCompareSliderImage src={result.src} alt="Результат" />}
-                position={50}
+                defaultPosition={50}
                 style={{ width: '100%', height: '100%' }}
               />
             ) : <div className="visual-no-image"><ImagePlus size={28}/> Выберите оригинал и результат для сравнения</div>}
