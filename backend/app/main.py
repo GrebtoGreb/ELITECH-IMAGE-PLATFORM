@@ -15,6 +15,8 @@ from typing import Annotated
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
+from .audit_history import read_audit_events, reconstruct_revision
+
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
 JOBS.mkdir(parents=True, exist_ok=True)
@@ -27,7 +29,7 @@ ALLOWED_PROMPT_MODES = {"manual", "assist", "template"}
 JOB_ID_PATTERN = re.compile(r"ELI-[A-F0-9]{12}")
 JOB_LOCK = threading.RLock()
 
-app = FastAPI(title="ELITECH IMAGE PLATFORM API", version="0.3.0")
+app = FastAPI(title="ELITECH IMAGE PLATFORM API", version="0.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
@@ -158,7 +160,7 @@ def health():
     return {
         "status": "ok",
         "service": "elitech-image-platform-api",
-        "version": "0.3.0",
+        "version": "0.4.0",
     }
 
 
@@ -457,6 +459,42 @@ def archive_job(job_id: str):
 @app.post("/api/jobs/{job_id}/restore")
 def restore_job(job_id: str):
     return set_archived(job_id, False)
+
+
+@app.get("/api/jobs/{job_id}/audit")
+def get_job_audit(job_id: str):
+    folder, _, manifest = load_job(job_id)
+    try:
+        events = read_audit_events(folder)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return {
+        "job_id": job_id,
+        "current_revision": int(manifest.get("revision", 1)),
+        "events": events,
+        "complete": bool(events) and events[0]["revision"] == 1
+        and [event["revision"] for event in events]
+        == list(range(1, int(manifest.get("revision", 1)) + 1)),
+    }
+
+
+@app.get("/api/jobs/{job_id}/revisions/{revision}")
+def get_job_revision(job_id: str, revision: int):
+    folder, _, manifest = load_job(job_id)
+    try:
+        events = read_audit_events(folder)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    snapshot = reconstruct_revision(manifest, events, revision)
+    if snapshot is None:
+        raise HTTPException(404, "Requested revision is not recoverable from the audit log")
+    return {
+        "job_id": job_id,
+        "revision": revision,
+        "current_revision": int(manifest.get("revision", 1)),
+        "historical": revision != int(manifest.get("revision", 1)),
+        "manifest": snapshot,
+    }
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
