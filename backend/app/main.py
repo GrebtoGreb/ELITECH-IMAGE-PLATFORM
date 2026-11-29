@@ -396,6 +396,7 @@ def duplicate_job(job_id: str):
                     "archived": False,
                     "archived_at": None,
                     "duplicated_from": job_id,
+                    "mask": None,
                     "execution": {
                         "started": False,
                         "provider_called": False,
@@ -470,7 +471,7 @@ async def save_job_mask(job_id: str, file: UploadFile = File(...)):
     payload = await file.read(MAX_FILE_BYTES + 1)
     if not payload or len(payload) > MAX_FILE_BYTES:
         raise HTTPException(413, "Mask is empty or exceeds 25 MB")
-    if not payload.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+    if not payload.startswith(bytes.fromhex("89504e470d0a1a0a")):
         raise HTTPException(422, "Invalid PNG signature")
     try:
         with Image.open(io.BytesIO(payload)) as image:
