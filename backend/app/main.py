@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -14,6 +16,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image, UnidentifiedImageError
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
@@ -27,10 +30,10 @@ ALLOWED_PROMPT_MODES = {"manual", "assist", "template"}
 JOB_ID_PATTERN = re.compile(r"ELI-[A-F0-9]{12}")
 JOB_LOCK = threading.RLock()
 
-app = FastAPI(title="ELITECH IMAGE PLATFORM API", version="0.3.0")
+app = FastAPI(title="ELITECH IMAGE PLATFORM API", version="0.5.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:5174").split(","),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
@@ -158,7 +161,7 @@ def health():
     return {
         "status": "ok",
         "service": "elitech-image-platform-api",
-        "version": "0.3.0",
+        "version": "0.5.0",
     }
 
 
@@ -457,6 +460,78 @@ def archive_job(job_id: str):
 @app.post("/api/jobs/{job_id}/restore")
 def restore_job(job_id: str):
     return set_archived(job_id, False)
+
+
+@app.post("/api/jobs/{job_id}/mask")
+async def save_job_mask(job_id: str, file: UploadFile = File(...)):
+    """Store a binary edit mask as a separate versioned asset, never rewriting source."""
+    if file.content_type != "image/png":
+        raise HTTPException(415, "Only PNG masks are supported")
+    payload = await file.read(MAX_FILE_BYTES + 1)
+    if not payload or len(payload) > MAX_FILE_BYTES:
+        raise HTTPException(413, "Mask is empty or exceeds 25 MB")
+    if not payload.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        raise HTTPException(422, "Invalid PNG signature")
+    try:
+        with Image.open(io.BytesIO(payload)) as image:
+            image.load()
+            if image.format != "PNG":
+                raise ValueError("Expected PNG")
+            if image.mode not in {"1", "L", "RGB", "RGBA"}:
+                raise ValueError("Mask must be grayscale or RGB")
+            if image.mode == "RGBA" and image.getchannel("A").getextrema() != (255, 255):
+                raise ValueError("Mask must be fully opaque")
+            mask_rgb = image.convert("RGB")
+            colors = mask_rgb.getcolors(maxcolors=3)
+            if colors is None or any(rgb not in {(0, 0, 0), (255, 255, 255)} for _, rgb in colors):
+                raise ValueError("Mask must contain only black and white pixels")
+            width, height = image.size
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, f"Invalid binary PNG mask: {exc}") from exc
+
+    with JOB_LOCK:
+        folder, manifest_path, manifest = load_job(job_id)
+        ensure_editable(manifest)
+        original = folder / (manifest.get("source") or {}).get("stored_name", "")
+        if not original.is_file():
+            raise HTTPException(404, "Job source is missing")
+        try:
+            with Image.open(original) as image:
+                source_size = image.size
+        except (UnidentifiedImageError, OSError) as exc:
+            raise HTTPException(422, "Cannot inspect source image") from exc
+        if (width, height) != source_size:
+            raise HTTPException(
+                422,
+                f"Mask dimensions {width}x{height} do not match source {source_size[0]}x{source_size[1]}",
+            )
+        next_revision = max(1, int(manifest.get("revision", 1))) + 1
+        filename = f"mask_rev_{next_revision:04d}.png"
+        destination = folder / filename
+        if destination.exists():
+            raise HTTPException(409, "Mask revision filename already exists")
+        temporary = folder / (filename + ".tmp")
+        try:
+            temporary.write_bytes(payload)
+            temporary.replace(destination)
+            old_mask = manifest.get("mask")
+            new_mask = {
+                "stored_name": filename,
+                "content_type": "image/png",
+                "width": width,
+                "height": height,
+                "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+            manifest["mask"] = new_mask
+            commit_manifest_change(folder, manifest_path, manifest, "MASK_SAVED", {
+                "mask": {"before": old_mask, "after": new_mask},
+            })
+            return {"job_id": job_id, "revision": manifest["revision"], "mask": new_mask}
+        except Exception:
+            if temporary.exists():
+                temporary.unlink()
+            raise
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
