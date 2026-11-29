@@ -67,3 +67,19 @@
 - [ ] Human approval for publication
 
 This work is isolated on a feature branch and does not send images to providers or modify stored job originals.
+
+## Mask Editor v0.5 — feature/mask-editor-v0.5
+- [x] Native-coordinate rectangular mask editor retained
+- [x] Allow brush and protective eraser with adjustable 5–150 px diameter
+- [x] Zoom from 100% to 500%, pan with Hand tool
+- [x] Threshold exported PNG to strictly binary black/white
+- [x] Select existing draft job and load its original via backend
+- [x] Save a separate, revisioned PNG mask under the job folder with SHA-256
+- [x] Verify mask signature, source dimensions and strict 0/255 pixels server-side
+- [x] Keep original and references unchanged; append MASK_SAVED audit event
+- [ ] Local Mac UI acceptance; inspect brush strokes and zoom/pan accuracy
+- [ ] Automated image/object segmentation and precision contours
+- [ ] Link saved mask to provider execution once provider adapters exist
+
+No AI calls, QC approval or automatic publication in this release. Mask saves are only
+allowed for active DRAFT jobs before execution. Existing main stays stable until approval.
