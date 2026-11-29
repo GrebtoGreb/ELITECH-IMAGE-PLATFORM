@@ -54,6 +54,16 @@ function exportBinaryMask(width: number, height: number, actions: MaskAction[]):
       } else ctx.stroke();
     }
   }
+  // Brush edges are antialiased by Canvas; threshold to strict 0/255 before upload.
+  const pixels = ctx.getImageData(0, 0, width, height);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const binary = pixels.data[i] >= 128 ? 255 : 0;
+    pixels.data[i] = binary;
+    pixels.data[i + 1] = binary;
+    pixels.data[i + 2] = binary;
+    pixels.data[i + 3] = 255;
+  }
+  ctx.putImageData(pixels, 0, 0);
   return canvas.toDataURL('image/png');
 }
 
@@ -366,7 +376,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
               >
                 <Layer>
                   <Group x={transform.x} y={transform.y} scaleX={imageScale} scaleY={imageScale}>
-                    <KonvaImage image={source} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>
+                    <KonvaImage image={source} width={source.naturalWidth} height={source.naturalHeight}/>
                     {[...actions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
                       ...(draftStroke ? [{ type: 'brush' as const, stroke: draftStroke }] : [])].map((action, index) =>
                       action.type === 'rect' ?
