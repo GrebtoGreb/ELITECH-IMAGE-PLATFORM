@@ -83,3 +83,26 @@ This work is isolated on a feature branch and does not send images to providers 
 
 No AI calls, QC approval or automatic publication in this release. Mask saves are only
 allowed for active DRAFT jobs before execution. Existing main stays stable until approval.
+
+## Mask Editor v0.6 — exact contours (feature/mask-editor-v0.6)
+### Delivery 1 — Polygon Tool
+- [x] Add polygon contour with native-resolution vertex coordinates
+- [x] Separate allow and protect polygon modes
+- [x] Close polygons with 3+ points, undo individual vertices and cancel draft
+- [x] Integrate polygons into ordering, binary PNG export, and approximate coverage
+- [x] Preserve all v0.5 brush, zoom/pan, job storage and before/after tools
+- [ ] Local Mac visual acceptance and binary mask validation on irregular contours
+
+### Delivery 2 — Smart Selection / Refine Edge (not implemented yet)
+- [ ] Segment product with explicit user initiation; no automatic model uploads
+- [ ] Return proposed polygon/mask as unapproved draft
+- [ ] Allow brush refinement before saving
+- [ ] Protected logo/text/footer/guarantee zones as explicit hard exclusions
+- [ ] QC check for protected-region overlap and mask consistency
+- [ ] Compare mask revisions and restore a prior approved mask
+
+### Safety and acceptance
+- Never alter the source asset; all changes are separate binary mask assets.
+- White = editable; black = protected. Later actions override earlier actions.
+- Never call AI or publish to WB without explicit later authorizations.
+- Do not merge until automated CI and user Mac acceptance tests pass.
