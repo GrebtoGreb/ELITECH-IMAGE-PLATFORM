@@ -135,3 +135,14 @@
 @media(max-width:600px){.visual-tools{padding-top:30px}.visual-panel{padding:14px}.visual-compare{height:340px}.visual-picker{align-items:flex-start}.main-nav{flex-wrap:wrap;justify-content:flex-end}}
 
 .visual-warning{background:#362125;border:1px solid #884047;color:#ffccd0;border-radius:7px;padding:12px 14px;font-size:11px;line-height:1.7;margin:10px 0}
+
+/* MASK EDITOR v0.5 — controls and versioned save */
+.visual-job-link{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 6px}
+.visual-job-link button,.visual-brush-controls button{border:1px solid #55565c;background:#292a30;color:#e9e9ea;border-radius:7px;padding:9px 11px;font:inherit;font-size:10px;cursor:pointer}
+.visual-job-link select{flex:1;min-width:180px;border:1px solid #55565c;background:#1b1c21;color:#f1f1f2;padding:9px 10px;border-radius:7px;font:inherit;font-size:10px}
+.visual-job-status{color:#c6c8cd;font-size:10px;line-height:1.6;margin:5px 0 12px}
+.visual-brush-controls{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 12px}
+.visual-brush-controls label{display:flex;align-items:center;gap:9px;color:#c3c5ca;font-size:10px}
+.visual-brush-controls input{accent-color:#df3841;width:110px}
+.visual-stage-holder{max-height:600px}
+.visual-save{background:#343139;border-color:#8a5a62;margin-top:7px}
