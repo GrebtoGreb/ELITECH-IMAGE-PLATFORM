@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { Image as KonvaImage, Layer, Rect, Stage } from 'react-konva';
+import { Group, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva';
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider';
-import { Download, Eraser, ImagePlus, RotateCcw, ShieldCheck, SquareDashedMousePointer } from 'lucide-react';
+import { Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer } from 'lucide-react';
 
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
-type Tool = Region['kind'];
+type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number };
+type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke };
+type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'pan';
+type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
 function useLoadedImage(src: string | null) {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
@@ -20,7 +24,7 @@ function useLoadedImage(src: string | null) {
   return image;
 }
 
-function exportBinaryMask(width: number, height: number, regions: Region[]): string {
+function exportBinaryMask(width: number, height: number, actions: MaskAction[]): string {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -28,9 +32,27 @@ function exportBinaryMask(width: number, height: number, regions: Region[]): str
   if (!ctx) throw new Error('Не удалось открыть Canvas');
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
-  for (const region of regions) {
-    ctx.fillStyle = region.kind === 'allow' ? '#ffffff' : '#000000';
-    ctx.fillRect(Math.round(region.x), Math.round(region.y), Math.round(region.width), Math.round(region.height));
+  for (const action of actions) {
+    ctx.fillStyle = action.type === 'rect'
+      ? action.region.kind === 'allow' ? '#ffffff' : '#000000'
+      : action.stroke.kind === 'allow' ? '#ffffff' : '#000000';
+    ctx.strokeStyle = ctx.fillStyle;
+    if (action.type === 'rect') {
+      const r = action.region;
+      ctx.fillRect(Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height));
+    } else {
+      const { points, size } = action.stroke;
+      ctx.lineWidth = size;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(points[0], points[1]);
+      for (let i = 2; i < points.length; i += 2) ctx.lineTo(points[i], points[i + 1]);
+      if (points.length === 2) {
+        ctx.arc(points[0], points[1], size / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else ctx.stroke();
+    }
   }
   return canvas.toDataURL('image/png');
 }
@@ -41,8 +63,16 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
   const [tool, setTool] = useState<Tool>('allow');
+  const [brushSize, setBrushSize] = useState(30);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [actions, setActions] = useState<MaskAction[]>([]);
+  const [draftStroke, setDraftStroke] = useState<BrushStroke | null>(null);
+  const [jobs, setJobs] = useState<JobOption[]>([]);
+  const [selectedJob, setSelectedJob] = useState('');
+  const [jobStatus, setJobStatus] = useState('');
+  const panOrigin = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   const [compareFit, setCompareFit] = useState<'contain' | 'cover'>('contain');
-  const [regions, setRegions] = useState<Region[]>([]);
   const [draft, setDraft] = useState<Region | null>(null);
   const [containerWidth, setContainerWidth] = useState(700);
   const [error, setError] = useState('');
@@ -71,8 +101,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     };
   }, [localResult]);
 
-  const sourceUrl = localSource?.src || initialSourceUrl || null;
-  const sourceName = localSource?.name || initialSourceName || 'source';
+  const [jobSource, setJobSource] = useState<{ src: string; name: string } | null>(null);
+  const sourceUrl = localSource?.src || jobSource?.src || initialSourceUrl || null;
+  const sourceName = localSource?.name || jobSource?.name || initialSourceName || 'source';
   const source = useLoadedImage(sourceUrl);
   const result = localResult;
   const resultImage = useLoadedImage(result?.src || null);
@@ -81,33 +112,88 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     source.naturalHeight === resultImage.naturalHeight);
   const canCompare = Boolean(source && result && resultImage && dimensionsMatch);
 
-  // The preview is scaled, but all stored coordinates remain source-resolution.
   const scale = source
     ? Math.min(1, Math.min(containerWidth / source.naturalWidth, 580 / source.naturalHeight))
     : 1;
   const displayWidth = source ? Math.round(source.naturalWidth * scale) : 0;
   const displayHeight = source ? Math.round(source.naturalHeight * scale) : 0;
-
+  const imageScale = scale * zoom;
+  const transform = {
+    x: (containerWidth - (source?.naturalWidth || 0) * imageScale) / 2 + pan.x,
+    y: (displayHeight - (source?.naturalHeight || 0) * imageScale) / 2 + pan.y,
+  };
   const editablePercent = useMemo(() => {
-    if (!source || !regions.length) return 0;
-    // Approximate coverage for the interface only; export is pixel-exact.
-    const sample = 100;
+    if (!source || !actions.length) return 0;
     let count = 0;
-    for (let y = 0; y < sample; y++) {
-      for (let x = 0; x < sample; x++) {
-        const px = (x + .5) * source.naturalWidth / sample;
-        const py = (y + .5) * source.naturalHeight / sample;
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 100; x++) {
+        const px = (x + .5) * source.naturalWidth / 100;
+        const py = (y + .5) * source.naturalHeight / 100;
         let allowed = false;
-        for (const r of regions) {
-          if (px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height) {
-            allowed = r.kind === 'allow';
+        for (const action of actions) {
+          if (action.type === 'rect') {
+            const r = action.region;
+            if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) allowed = r.kind === 'allow';
+          } else {
+            const p = action.stroke.points, radius = action.stroke.size / 2;
+            for (let k = 0; k < p.length; k += 2) {
+              if (Math.hypot(px - p[k], py - p[k + 1]) <= radius) allowed = action.stroke.kind === 'allow';
+            }
           }
         }
         if (allowed) count++;
       }
     }
     return count / 100;
-  }, [source, regions]);
+  }, [source, actions]);
+
+  async function refreshJobs() {
+    try {
+      const response = await fetch(API_BASE + '/api/jobs?limit=500');
+      if (!response.ok) throw new Error('API недоступен');
+      const data = await response.json();
+      setJobs((data.items || []).filter((j: { status: string; archived: boolean }) => j.status === 'DRAFT' && !j.archived));
+      setJobStatus('Выбери черновик для привязки маски.');
+    } catch { setJobStatus('Не удалось загрузить задания. Проверь запуск Backend на localhost:8000.'); }
+  }
+
+  function chooseJob(jobId: string) {
+    setSelectedJob(jobId);
+    const job = jobs.find(item => item.job_id === jobId);
+    if (!job) { setJobSource(null); return; }
+    setLocalSource(null);
+    setJobSource({
+      src: API_BASE + '/api/jobs/' + jobId + '/files/' + encodeURIComponent(job.source.stored_name),
+      name: job.source.original_name,
+    });
+    resetEdits();
+    setJobStatus('Исходник выбран из задания ' + jobId + '. Маска будет отдельным файлом.');
+  }
+
+  function resetEdits() {
+    setActions([]);
+    setDraft(null);
+    setDraftStroke(null);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }
+
+  async function saveMaskToJob() {
+    if (!selectedJob || !source || !actions.length) return;
+    setJobStatus('Сохраняем PNG-маску…');
+    try {
+      const url = exportBinaryMask(source.naturalWidth, source.naturalHeight, actions);
+      const binary = await (await fetch(url)).blob();
+      const form = new FormData();
+      form.append('file', binary, sourceName.replace(/\.[^.]+$/, '') + '_mask.png');
+      const res = await fetch(API_BASE + '/api/jobs/' + selectedJob + '/mask', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'HTTP ' + res.status);
+      setJobStatus('Маска сохранена в ' + selectedJob + ' · ревизия ' + data.revision + ' · ' + data.mask.stored_name);
+    } catch (err) {
+      setJobStatus('Ошибка сохранения: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  }
 
   function uploadSource(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -117,9 +203,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       setError('Для маски выберите изображение JPG, PNG или WEBP.');
       return;
     }
+    setSelectedJob('');
+    setJobSource(null);
     setLocalSource({ src: URL.createObjectURL(file), name: file.name });
-    setRegions([]);
-    setDraft(null);
+    resetEdits();
     setError('');
   }
 
@@ -144,47 +231,70 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const pos = stage.getPointerPosition();
     if (!pos) return null;
     return {
-      x: Math.max(0, Math.min(source.naturalWidth, pos.x / scale)),
-      y: Math.max(0, Math.min(source.naturalHeight, pos.y / scale)),
+      x: Math.max(0, Math.min(source.naturalWidth, (pos.x - transform.x) / imageScale)),
+      y: Math.max(0, Math.min(source.naturalHeight, (pos.y - transform.y) / imageScale)),
     };
   }
 
   function begin(event: any) {
-    const pos = point(event.target.getStage());
+    const stage = event.target.getStage();
+    const pos = point(stage);
     if (!pos) return;
+    if (tool === 'pan') {
+      const p = stage.getPointerPosition();
+      if (p) panOrigin.current = { x: p.x, y: p.y, px: pan.x, py: pan.y };
+      return;
+    }
+    if (tool === 'brush' || tool === 'erase') {
+      setDraftStroke({ kind: tool === 'brush' ? 'allow' : 'protect', size: brushSize, points: [pos.x, pos.y] });
+      return;
+    }
     dragOrigin.current = pos;
     setDraft({ ...pos, width: 0, height: 0, kind: tool });
   }
 
   function move(event: any) {
-    if (!dragOrigin.current) return;
-    const pos = point(event.target.getStage());
+    const stage = event.target.getStage();
+    if (panOrigin.current) {
+      const p = stage.getPointerPosition();
+      if (p) setPan({ x: panOrigin.current.px + p.x - panOrigin.current.x, y: panOrigin.current.py + p.y - panOrigin.current.y });
+      return;
+    }
+    const pos = point(stage);
     if (!pos) return;
+    if (draftStroke) {
+      setDraftStroke(prev => prev ? { ...prev, points: [...prev.points, pos.x, pos.y] } : null);
+      return;
+    }
+    if (!dragOrigin.current) return;
     const start = dragOrigin.current;
     setDraft({
       x: Math.min(start.x, pos.x),
       y: Math.min(start.y, pos.y),
       width: Math.abs(pos.x - start.x),
       height: Math.abs(pos.y - start.y),
-      kind: tool,
+      kind: tool === 'allow' ? 'allow' : 'protect',
     });
   }
 
   function finish() {
+    panOrigin.current = null;
     dragOrigin.current = null;
     if (draft && draft.width >= 2 && draft.height >= 2) {
-      setRegions(current => [...current, draft]);
+      setActions(current => [...current, { type: 'rect', region: draft }]);
     }
+    if (draftStroke) setActions(current => [...current, { type: 'brush', stroke: draftStroke }]);
     setDraft(null);
+    setDraftStroke(null);
   }
 
   function downloadMask() {
-    if (!source || !regions.length) {
-      setError('Сначала нарисуйте хотя бы одну разрешённую область.');
+    if (!source || !actions.length) {
+      setError('Сначала создайте разрешённую или защищённую область.');
       return;
     }
     try {
-      const url = exportBinaryMask(source.naturalWidth, source.naturalHeight, regions);
+      const url = exportBinaryMask(source.naturalWidth, source.naturalHeight, actions);
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = sourceName.replace(/\.[^.]+$/, '') + '_edit_mask.png';
@@ -210,53 +320,84 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <label>Загрузить оригинал<input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadSource}/></label>
             <span>{source ? sourceName : 'Изображение не выбрано'}</span>
           </div>
+          <div className="visual-job-link">
+            <button type="button" onClick={refreshJobs}>Загрузить задания</button>
+            <select aria-label="Черновик для сохранения маски" value={selectedJob} onChange={e => chooseJob(e.target.value)}>
+              <option value="">Без привязки к заданию</option>
+              {jobs.map(job => <option key={job.job_id} value={job.job_id}>{job.job_id} · {job.source.original_name}</option>)}
+            </select>
+          </div>
+          {jobStatus && <p className="visual-job-status">{jobStatus}</p>}
           <div className="visual-toolbar">
             <button type="button" className={tool === 'allow' ? 'active' : ''} onClick={() => setTool('allow')}>
-              <SquareDashedMousePointer size={15}/> Разрешить изменение
+              <SquareDashedMousePointer size={15}/> Прямоугольник +
             </button>
             <button type="button" className={tool === 'protect' ? 'active' : ''} onClick={() => setTool('protect')}>
-              <ShieldCheck size={15}/> Защитить область
+              <ShieldCheck size={15}/> Прямоугольник −
             </button>
-            <button type="button" onClick={() => setRegions(current => current.slice(0, -1))} disabled={!regions.length}>
+            <button type="button" className={tool === 'brush' ? 'active' : ''} onClick={() => setTool('brush')}>
+              <Plus size={15}/> Кисть
+            </button>
+            <button type="button" className={tool === 'erase' ? 'active' : ''} onClick={() => setTool('erase')}>
+              <Eraser size={15}/> Защитная кисть
+            </button>
+            <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => setTool('pan')}>
+              <Hand size={15}/> Рука
+            </button>
+            <button type="button" onClick={() => setActions(current => current.slice(0, -1))} disabled={!actions.length}>
               <RotateCcw size={15}/> Отменить
             </button>
-            <button type="button" onClick={() => setRegions([])} disabled={!regions.length}>
-              <Eraser size={15}/> Очистить
+            <button type="button" onClick={() => resetEdits()} disabled={!actions.length && zoom === 1}>
+              <Minus size={15}/> Сброс
             </button>
+          </div>
+          <div className="visual-brush-controls">
+            <label>Диаметр кисти: {brushSize} px <input aria-label="Диаметр кисти" type="range" min="5" max="150" value={brushSize} onChange={e => setBrushSize(Number(e.target.value))}/></label>
+            <label>Масштаб: {Math.round(zoom * 100)}% <input aria-label="Масштаб" type="range" min="1" max="5" step="0.25" value={zoom} onChange={e => setZoom(Number(e.target.value))}/></label>
+            <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>100%</button>
           </div>
           <div className="visual-stage-holder" ref={holderRef}>
             {source ? (
               <Stage
-                width={displayWidth} height={displayHeight}
-                onMouseDown={begin} onMouseMove={move} onMouseUp={finish}
+                width={containerWidth} height={displayHeight}
+                onMouseDown={begin} onMouseMove={move} onMouseUp={finish} onMouseLeave={finish}
                 onTouchStart={begin} onTouchMove={move} onTouchEnd={finish}
-                style={{ cursor: 'crosshair', touchAction: 'none' }}
+                style={{ cursor: tool === 'pan' ? 'grab' : 'crosshair', touchAction: 'none' }}
               >
                 <Layer>
-                  <KonvaImage image={source} width={displayWidth} height={displayHeight}/>
-                  {[...regions, ...(draft ? [draft] : [])].map((region, index) => (
-                    <Rect key={index}
-                      x={region.x * scale} y={region.y * scale}
-                      width={region.width * scale} height={region.height * scale}
-                      fill={region.kind === 'allow' ? 'rgba(78,216,118,0.25)' : 'rgba(235,65,67,0.26)'}
-                      stroke={region.kind === 'allow' ? '#63db84' : '#fa6063'}
-                      strokeWidth={1.5}
-                      listening={false}
-                    />
-                  ))}
+                  <Group x={transform.x} y={transform.y} scaleX={imageScale} scaleY={imageScale}>
+                    <KonvaImage image={source} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>
+                    {[...actions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
+                      ...(draftStroke ? [{ type: 'brush' as const, stroke: draftStroke }] : [])].map((action, index) =>
+                      action.type === 'rect' ?
+                        <Rect key={index}
+                          x={action.region.x} y={action.region.y}
+                          width={action.region.width} height={action.region.height}
+                          fill={action.region.kind === 'allow' ? 'rgba(78,216,118,0.25)' : 'rgba(235,65,67,0.26)'}
+                          stroke={action.region.kind === 'allow' ? '#63db84' : '#fa6063'}
+                          strokeWidth={1.5 / imageScale} listening={false}
+                        /> :
+                        <Line key={index} points={action.stroke.points} strokeWidth={action.stroke.size}
+                          stroke={action.stroke.kind === 'allow' ? 'rgba(82,231,125,0.72)' : 'rgba(255,80,90,0.72)'}
+                          lineCap="round" lineJoin="round" listening={false}/>
+                    )}
+                  </Group>
                 </Layer>
               </Stage>
             ) : <div className="visual-no-image"><ImagePlus size={28}/> Загрузите оригинал или выберите его в «Рабочем месте»</div>}
           </div>
           <div className="visual-stage-meta">
             <span>{source ? source.naturalWidth + ' × ' + source.naturalHeight + ' px' : 'Нет изображения'}</span>
-            <span>{regions.length} областей · ≈{editablePercent.toFixed(1)}% разрешено</span>
+            <span>{actions.length} действий · ≈{editablePercent.toFixed(1)}% разрешено</span>
           </div>
-          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !regions.length}>
+          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length}>
             <Download size={17}/> Скачать маску PNG (0 / 255)
           </button>
+          {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length}>
+            <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
+          </button>}
           {error && <div className="jm-error">{error}</div>}
-          <p className="visual-hint">Области задаются прямоугольниками. Наложенная позднее защищённая область исключает участок из разрешённой маски. Это предварительный редактор: автоматическое распознавание и передача маски в AI пока не подключены.</p>
+          <p className="visual-hint">Маска включает прямоугольники и кисть. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
         </section>
         <section className="visual-panel">
           <div className="visual-panel-title"><ImagePlus size={20}/><h2>До / После</h2></div>
