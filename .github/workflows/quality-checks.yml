@@ -8,7 +8,6 @@ on:
   pull_request:
     branches:
       - main
-      - feature/mask-editor-v0.6
 
 permissions:
   contents: read
