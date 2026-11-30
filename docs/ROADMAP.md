@@ -94,7 +94,8 @@ allowed for active DRAFT jobs before execution. Existing main stays stable until
 - [ ] Local Mac visual acceptance and binary mask validation on irregular contours
 
 ### Delivery 2 — Smart Selection / Refine Edge (not implemented yet)
-- [ ] Segment product with explicit user initiation; no automatic model uploads
+- [x] Browser-only connected-color region selection with preview and explicit accept/cancel (NOT object segmentation)
+- [ ] True object segmentation with explicit user initiation; no automatic model uploads
 - [ ] Return proposed polygon/mask as unapproved draft
 - [ ] Allow brush refinement before saving
 - [ ] Protected logo/text/footer/guarantee zones as explicit hard exclusions
