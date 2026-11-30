@@ -8,7 +8,7 @@ type Region = { x: number; y: number; width: number; height: number; kind: 'allo
 type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number };
 type PolygonRegion = { kind: 'allow' | 'protect'; points: number[] };
 type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | { type: 'polygon'; polygon: PolygonRegion } | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
-type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'pan';
+type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -97,6 +97,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [polygonPoints, setPolygonPoints] = useState<number[]>([]);
   const [polygonHover, setPolygonHover] = useState<{ x: number; y: number } | null>(null);
   const [smartTolerance, setSmartTolerance] = useState(35);
+  const [objectBox, setObjectBox] = useState<Region | null>(null);
+  const [objectPending, setObjectPending] = useState<(ColorSelection & { kind: 'allow' | 'protect' }) | null>(null);
+  const [objectBusy, setObjectBusy] = useState(false);
+  const [objectMessage, setObjectMessage] = useState('');
   const [pendingColorSelection, setPendingColorSelection] = useState<(ColorSelection & { kind: 'allow' | 'protect' }) | null>(null);
   const [jobs, setJobs] = useState<JobOption[]>([]);
   const [selectedJob, setSelectedJob] = useState('');
@@ -225,6 +229,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     setPolygonPoints([]);
     setPolygonHover(null);
     setPendingColorSelection(null);
+    setObjectBox(null);
+    setObjectPending(null);
+    setObjectMessage('');
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }
@@ -317,7 +324,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       return;
     }
     dragOrigin.current = pos;
-    setDraft({ ...pos, width: 0, height: 0, kind: tool });
+    if (tool === 'object') { setObjectPending(null); setObjectBox(null); setObjectMessage(''); }
+    setDraft({ ...pos, width: 0, height: 0, kind: tool === 'protect' ? 'protect' : 'allow' });
   }
 
   function move(event: any) {
@@ -352,7 +360,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     panOrigin.current = null;
     dragOrigin.current = null;
     if (draft && draft.width >= 2 && draft.height >= 2) {
-      setActions(current => [...current, { type: 'rect', region: draft }]);
+      if (tool === 'object') setObjectBox(draft);
+      else setActions(current => [...current, { type: 'rect', region: draft }]);
     }
     if (draftStroke) setActions(current => [...current, { type: 'brush', stroke: draftStroke }]);
     setDraft(null);
@@ -378,7 +387,73 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       setPolygonHover(null);
     }
     setPendingColorSelection(null);
+    setObjectBox(null);
+    setObjectPending(null);
+    setObjectMessage('');
     setTool(next);
+  }
+
+  async function proposeObjectMask() {
+    if (!objectBox || !sourceUrl || !source || objectBusy) return;
+    setObjectBusy(true);
+    setObjectMessage('Локальное выделение объекта…');
+    setObjectPending(null);
+    try {
+      const fileResponse = await fetch(sourceUrl);
+      if (!fileResponse.ok) throw new Error('Не удалось получить изображение');
+      const originalBlob = await fileResponse.blob();
+      const form = new FormData();
+      form.append('file', originalBlob, sourceName);
+      form.append('x', String(Math.floor(objectBox.x)));
+      form.append('y', String(Math.floor(objectBox.y)));
+      form.append('width', String(Math.floor(objectBox.width)));
+      form.append('height', String(Math.floor(objectBox.height)));
+      const response = await fetch(API_BASE + '/api/segmentation/preview', { method: 'POST', body: form });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(typeof data?.detail === 'string' ? data.detail : 'Ошибка API ' + response.status);
+      }
+      const resultBlob = await response.blob();
+      const url = URL.createObjectURL(resultBlob);
+      let image: HTMLImageElement;
+      try {
+        image = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const loaded = new Image();
+          loaded.onload = () => resolve(loaded);
+          loaded.onerror = () => reject(new Error('Не удалось прочитать маску предпросмотра'));
+          loaded.src = url;
+        });
+      } finally { URL.revokeObjectURL(url); }
+      const width = image.naturalWidth, height = image.naturalHeight;
+      const mask = document.createElement('canvas'), overlay = document.createElement('canvas');
+      mask.width = overlay.width = width;
+      mask.height = overlay.height = height;
+      const ctx = mask.getContext('2d'), overlayCtx = overlay.getContext('2d');
+      if (!ctx || !overlayCtx) throw new Error('Canvas недоступен');
+      ctx.drawImage(image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, width, height);
+      const displayPixels = overlayCtx.createImageData(width, height);
+      let selected = 0;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const alpha = pixels.data[i + 3] >= 128 ? 255 : 0;
+        pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = 255;
+        pixels.data[i + 3] = alpha;
+        if (alpha) {
+          selected++;
+          displayPixels.data[i] = 63;
+          displayPixels.data[i + 1] = 220;
+          displayPixels.data[i + 2] = 113;
+          displayPixels.data[i + 3] = 145;
+        }
+      }
+      ctx.putImageData(pixels, 0, 0);
+      overlayCtx.putImageData(displayPixels, 0, 0);
+      if (!selected) throw new Error('Область объекта пуста');
+      setObjectPending({ mask, overlay, width, height, coverage: selected / (width * height), kind: 'allow' });
+      setObjectMessage('Это только предложение: проверьте границы, затем подтвердите или измените рамку.');
+    } catch (err) {
+      setObjectMessage('Ошибка: ' + (err instanceof Error ? err.message : String(err)));
+    } finally { setObjectBusy(false); }
   }
 
   function downloadMask() {
@@ -446,6 +521,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <button type="button" className={tool === 'smart-protect' ? 'active' : ''} onClick={() => selectTool('smart-protect')}>
               <ShieldCheck size={15}/> По цвету −
             </button>
+            <button type="button" className={tool === 'object' ? 'active' : ''} onClick={() => selectTool('object')}>
+              <Pentagon size={15}/> Выделить объект
+            </button>
             <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => selectTool('pan')}>
               <Hand size={15}/> Рука
             </button>
@@ -479,6 +557,26 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                 }}>Принять область</button>
                 <button type="button" onClick={() => { setPendingColorSelection(null); setError(''); }}>Отмена</button>
               </>}
+            </div>
+          )}
+          {tool === 'object' && (
+            <div className="visual-polygon-controls">
+              <span>Обведите товар прямоугольником, оставив немного фона по краям. Локальный GrabCut предложит маску — автоматическое распознавание не гарантируется.</span>
+              <button type="button" onClick={proposeObjectMask} disabled={!objectBox || objectBusy}>
+                {objectBusy ? 'Выделение…' : 'Предложить маску'}
+              </button>
+              {objectPending && <>
+                <span>Предложение: ≈{(objectPending.coverage * 100).toFixed(1)}% изображения. Проверьте границы!</span>
+                <button type="button" onClick={() => {
+                  setActions(current => [...current, { type: 'raster', region: objectPending }]);
+                  setObjectPending(null); setObjectBox(null);
+                  setObjectMessage('Маска добавлена. Уточните её кистями или защитными контурами перед сохранением.');
+                }}>Принять маску</button>
+              </>}
+              <button type="button" onClick={() => {
+                setObjectBox(null); setObjectPending(null); setObjectMessage('');
+              }} disabled={!objectBox && !objectPending}>Отмена</button>
+              {objectMessage && <span role="status">{objectMessage}</span>}
             </div>
           )}
           <div className="visual-brush-controls">
@@ -519,6 +617,15 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                           stroke={action.stroke.kind === 'allow' ? 'rgba(82,231,125,0.72)' : 'rgba(255,80,90,0.72)'}
                           lineCap="round" lineJoin="round" listening={false}/>
                     )}
+                    {objectPending && (
+                      <KonvaImage image={objectPending.overlay} width={source.naturalWidth}
+                        height={source.naturalHeight} listening={false}/>
+                    )}
+                    {objectBox && !objectPending && (
+                      <Rect x={objectBox.x} y={objectBox.y} width={objectBox.width} height={objectBox.height}
+                        stroke="#f6c55e" strokeWidth={2 / imageScale} dash={[9 / imageScale, 5 / imageScale]}
+                        listening={false}/>
+                    )}
                     {pendingColorSelection && (
                       <KonvaImage image={pendingColorSelection.overlay} width={source.naturalWidth}
                         height={source.naturalHeight} listening={false}/>
@@ -551,7 +658,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}
           {error && <div className="jm-error">{error}</div>}
-          <p className="visual-hint">Маска включает прямоугольники, кисть, контуры и локальное выделение по цвету. Выделение по цвету не использует AI и требует ручного подтверждения. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
+          <p className="visual-hint">Маска включает прямоугольники, кисть, контуры, локальное выделение по цвету и подтверждённые предложения выделения объекта. Выделение по цвету не использует AI и требует ручного подтверждения. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
         </section>
         <section className="visual-panel">
           <div className="visual-panel-title"><ImagePlus size={20}/><h2>До / После</h2></div>
