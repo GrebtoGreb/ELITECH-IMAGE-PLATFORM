@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Group, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva';
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider';
-import { Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer } from 'lucide-react';
+import { selectConnectedColorRegion, type ColorSelection } from './colorSelection';
+import { Check, Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer, Pentagon } from 'lucide-react';
 
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
 type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number };
-type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke };
-type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'pan';
+type PolygonRegion = { kind: 'allow' | 'protect'; points: number[] };
+type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | { type: 'polygon'; polygon: PolygonRegion } | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
+type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'pan';
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -33,13 +35,27 @@ function exportBinaryMask(width: number, height: number, actions: MaskAction[]):
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
   for (const action of actions) {
-    ctx.fillStyle = action.type === 'rect'
-      ? action.region.kind === 'allow' ? '#ffffff' : '#000000'
-      : action.stroke.kind === 'allow' ? '#ffffff' : '#000000';
+    const kind = action.type === 'rect' ? action.region.kind
+      : action.type === 'brush' ? action.stroke.kind : action.type === 'polygon' ? action.polygon.kind : action.region.kind;
+    ctx.fillStyle = kind === 'allow' ? '#ffffff' : '#000000';
     ctx.strokeStyle = ctx.fillStyle;
-    if (action.type === 'rect') {
+    if (action.type === 'raster') {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(action.region.mask, 0, 0, width, height);
+      ctx.restore();
+    } else if (action.type === 'rect') {
       const r = action.region;
       ctx.fillRect(Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height));
+    } else if (action.type === 'polygon') {
+      const points = action.polygon.points;
+      if (points.length >= 6) {
+        ctx.beginPath();
+        ctx.moveTo(points[0], points[1]);
+        for (let i = 2; i < points.length; i += 2) ctx.lineTo(points[i], points[i + 1]);
+        ctx.closePath();
+        ctx.fill();
+      }
     } else {
       const { points, size } = action.stroke;
       ctx.lineWidth = size;
@@ -78,6 +94,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [actions, setActions] = useState<MaskAction[]>([]);
   const [draftStroke, setDraftStroke] = useState<BrushStroke | null>(null);
+  const [polygonPoints, setPolygonPoints] = useState<number[]>([]);
+  const [polygonHover, setPolygonHover] = useState<{ x: number; y: number } | null>(null);
+  const [smartTolerance, setSmartTolerance] = useState(35);
+  const [pendingColorSelection, setPendingColorSelection] = useState<(ColorSelection & { kind: 'allow' | 'protect' }) | null>(null);
   const [jobs, setJobs] = useState<JobOption[]>([]);
   const [selectedJob, setSelectedJob] = useState('');
   const [jobStatus, setJobStatus] = useState('');
@@ -135,6 +155,11 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const editablePercent = useMemo(() => {
     if (!source || !actions.length) return 0;
     let count = 0;
+    const rasterAlpha = new Map<MaskAction, Uint8ClampedArray>();
+    for (const action of actions) if (action.type === 'raster') {
+      const region = action.region;
+      rasterAlpha.set(action, region.mask.getContext('2d')!.getImageData(0, 0, region.width, region.height).data);
+    }
     for (let y = 0; y < 100; y++) {
       for (let x = 0; x < 100; x++) {
         const px = (x + .5) * source.naturalWidth / 100;
@@ -144,6 +169,19 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
           if (action.type === 'rect') {
             const r = action.region;
             if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) allowed = r.kind === 'allow';
+          } else if (action.type === 'raster') {
+            const ix = Math.min(action.region.width - 1, Math.floor(px * action.region.width / source.naturalWidth));
+            const iy = Math.min(action.region.height - 1, Math.floor(py * action.region.height / source.naturalHeight));
+            if (rasterAlpha.get(action)?.[(iy * action.region.width + ix) * 4 + 3]) allowed = action.region.kind === 'allow';
+          } else if (action.type === 'polygon') {
+            const pts = action.polygon.points;
+            let inside = false;
+            for (let i = 0, j = pts.length / 2 - 1; i < pts.length / 2; j = i++) {
+              const xi = pts[i * 2], yi = pts[i * 2 + 1];
+              const xj = pts[j * 2], yj = pts[j * 2 + 1];
+              if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+            }
+            if (inside) allowed = action.polygon.kind === 'allow';
           } else {
             const p = action.stroke.points, radius = action.stroke.size / 2;
             for (let k = 0; k < p.length; k += 2) {
@@ -184,6 +222,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     setActions([]);
     setDraft(null);
     setDraftStroke(null);
+    setPolygonPoints([]);
+    setPolygonHover(null);
+    setPendingColorSelection(null);
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }
@@ -250,6 +291,22 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const stage = event.target.getStage();
     const pos = point(stage);
     if (!pos) return;
+    if (tool === 'smart-allow' || tool === 'smart-protect') {
+      if (!source) return;
+      try {
+        const kind = tool === 'smart-allow' ? 'allow' : 'protect';
+        const selection = selectConnectedColorRegion(source, pos.x, pos.y, smartTolerance, kind);
+        setPendingColorSelection({ ...selection, kind });
+        setError('Предпросмотр области готов. Проверьте границы и подтвердите добавление.');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Ошибка выделения области');
+      }
+      return;
+    }
+    if (tool === 'polygon-allow' || tool === 'polygon-protect') {
+      setPolygonPoints(current => [...current, pos.x, pos.y]);
+      return;
+    }
     if (tool === 'pan') {
       const p = stage.getPointerPosition();
       if (p) panOrigin.current = { x: p.x, y: p.y, px: pan.x, py: pan.y };
@@ -272,6 +329,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     }
     const pos = point(stage);
     if (!pos) return;
+    if ((tool === 'polygon-allow' || tool === 'polygon-protect') && polygonPoints.length) {
+      setPolygonHover(pos);
+      return;
+    }
     if (draftStroke) {
       setDraftStroke(prev => prev ? { ...prev, points: [...prev.points, pos.x, pos.y] } : null);
       return;
@@ -296,6 +357,28 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     if (draftStroke) setActions(current => [...current, { type: 'brush', stroke: draftStroke }]);
     setDraft(null);
     setDraftStroke(null);
+  }
+
+  function completePolygon() {
+    if (polygonPoints.length < 6) {
+      setError('Для замыкания контура укажите минимум три точки.');
+      return;
+    }
+    const kind = tool === 'polygon-protect' ? 'protect' : 'allow';
+    setActions(current => [...current, { type: 'polygon', polygon: { kind, points: polygonPoints } }]);
+    setPolygonPoints([]);
+    setPolygonHover(null);
+    setError('');
+  }
+
+  function selectTool(next: Tool) {
+    if (polygonPoints.length) {
+      setError('Незавершённый контур сброшен при переключении инструмента.');
+      setPolygonPoints([]);
+      setPolygonHover(null);
+    }
+    setPendingColorSelection(null);
+    setTool(next);
   }
 
   function downloadMask() {
@@ -339,19 +422,31 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
           </div>
           {jobStatus && <p className="visual-job-status">{jobStatus}</p>}
           <div className="visual-toolbar">
-            <button type="button" className={tool === 'allow' ? 'active' : ''} onClick={() => setTool('allow')}>
+            <button type="button" className={tool === 'allow' ? 'active' : ''} onClick={() => selectTool('allow')}>
               <SquareDashedMousePointer size={15}/> Прямоугольник +
             </button>
-            <button type="button" className={tool === 'protect' ? 'active' : ''} onClick={() => setTool('protect')}>
+            <button type="button" className={tool === 'protect' ? 'active' : ''} onClick={() => selectTool('protect')}>
               <ShieldCheck size={15}/> Прямоугольник −
             </button>
-            <button type="button" className={tool === 'brush' ? 'active' : ''} onClick={() => setTool('brush')}>
+            <button type="button" className={tool === 'brush' ? 'active' : ''} onClick={() => selectTool('brush')}>
               <Plus size={15}/> Кисть
             </button>
-            <button type="button" className={tool === 'erase' ? 'active' : ''} onClick={() => setTool('erase')}>
+            <button type="button" className={tool === 'erase' ? 'active' : ''} onClick={() => selectTool('erase')}>
               <Eraser size={15}/> Защитная кисть
             </button>
-            <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => setTool('pan')}>
+            <button type="button" className={tool === 'polygon-allow' ? 'active' : ''} onClick={() => selectTool('polygon-allow')}>
+              <Pentagon size={15}/> Контур +
+            </button>
+            <button type="button" className={tool === 'polygon-protect' ? 'active' : ''} onClick={() => selectTool('polygon-protect')}>
+              <ShieldCheck size={15}/> Контур −
+            </button>
+            <button type="button" className={tool === 'smart-allow' ? 'active' : ''} onClick={() => selectTool('smart-allow')}>
+              <Plus size={15}/> По цвету +
+            </button>
+            <button type="button" className={tool === 'smart-protect' ? 'active' : ''} onClick={() => selectTool('smart-protect')}>
+              <ShieldCheck size={15}/> По цвету −
+            </button>
+            <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => selectTool('pan')}>
               <Hand size={15}/> Рука
             </button>
             <button type="button" onClick={() => setActions(current => current.slice(0, -1))} disabled={!actions.length}>
@@ -361,6 +456,31 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
               <Minus size={15}/> Сброс
             </button>
           </div>
+          {(tool === 'polygon-allow' || tool === 'polygon-protect') && (
+            <div className="visual-polygon-controls">
+              <span>Контур: {polygonPoints.length / 2} точек. Щёлкай по краю товара, затем замкни контур.</span>
+              <button type="button" onClick={completePolygon} disabled={polygonPoints.length < 6}><Check size={14}/> Замкнуть</button>
+              <button type="button" onClick={() => setPolygonPoints(current => current.slice(0, -2))} disabled={!polygonPoints.length}>Убрать точку</button>
+              <button type="button" onClick={() => { setPolygonPoints([]); setPolygonHover(null); }}>Отмена</button>
+            </div>
+          )}
+          {(tool === 'smart-allow' || tool === 'smart-protect') && (
+            <div className="visual-polygon-controls">
+              <label>Похожесть цвета: {smartTolerance}
+                <input aria-label="Допуск цветового выделения" type="range" min="10" max="100" step="5"
+                  value={smartTolerance} onChange={e => { setSmartTolerance(Number(e.target.value)); setPendingColorSelection(null); }}/>
+              </label>
+              <span>Щёлкните по нужному участку изображения. Локальный алгоритм выберет связные пиксели похожего цвета; это не распознавание всего товара.</span>
+              {pendingColorSelection && <>
+                <span>Предпросмотр: ≈{(pendingColorSelection.coverage * 100).toFixed(1)}% изображения.</span>
+                <button type="button" onClick={() => {
+                  setActions(current => [...current, { type: 'raster', region: pendingColorSelection }]);
+                  setPendingColorSelection(null); setError('');
+                }}>Принять область</button>
+                <button type="button" onClick={() => { setPendingColorSelection(null); setError(''); }}>Отмена</button>
+              </>}
+            </div>
+          )}
           <div className="visual-brush-controls">
             <label>Диаметр кисти: {brushSize} px <input aria-label="Диаметр кисти" type="range" min="5" max="150" value={brushSize} onChange={e => setBrushSize(Number(e.target.value))}/></label>
             <label>Масштаб: {Math.round(zoom * 100)}% <input aria-label="Масштаб" type="range" min="1" max="5" step="0.25" value={zoom} onChange={e => setZoom(Number(e.target.value))}/></label>
@@ -387,10 +507,34 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                           stroke={action.region.kind === 'allow' ? '#63db84' : '#fa6063'}
                           strokeWidth={1.5 / imageScale} listening={false}
                         /> :
+                        action.type === 'raster' ?
+                        <KonvaImage key={index} image={action.region.overlay} width={source.naturalWidth}
+                          height={source.naturalHeight} listening={false}/> :
+                        action.type === 'polygon' ?
+                        <Line key={index} points={action.polygon.points} closed
+                          fill={action.polygon.kind === 'allow' ? 'rgba(78,216,118,0.28)' : 'rgba(235,65,67,0.3)'}
+                          stroke={action.polygon.kind === 'allow' ? '#63db84' : '#fa6063'}
+                          strokeWidth={2 / imageScale} listening={false}/> :
                         <Line key={index} points={action.stroke.points} strokeWidth={action.stroke.size}
                           stroke={action.stroke.kind === 'allow' ? 'rgba(82,231,125,0.72)' : 'rgba(255,80,90,0.72)'}
                           lineCap="round" lineJoin="round" listening={false}/>
                     )}
+                    {pendingColorSelection && (
+                      <KonvaImage image={pendingColorSelection.overlay} width={source.naturalWidth}
+                        height={source.naturalHeight} listening={false}/>
+                    )}
+                    {polygonPoints.length >= 2 && (
+                      <Line
+                        points={[...polygonPoints, ...(polygonHover ? [polygonHover.x, polygonHover.y] : [])]}
+                        stroke={tool === 'polygon-protect' ? '#fa6063' : '#63db84'}
+                        strokeWidth={2 / imageScale} dash={[7 / imageScale, 4 / imageScale]}
+                        lineCap="round" listening={false}/>
+                    )}
+                    {polygonPoints.length >= 2 && Array.from({ length: polygonPoints.length / 2 }, (_, i) => (
+                      <Rect key={'vertex-' + i} x={polygonPoints[i * 2] - 3 / imageScale}
+                        y={polygonPoints[i * 2 + 1] - 3 / imageScale}
+                        width={6 / imageScale} height={6 / imageScale} fill="#ffffff" listening={false}/>
+                    ))}
                   </Group>
                 </Layer>
               </Stage>
@@ -407,7 +551,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}
           {error && <div className="jm-error">{error}</div>}
-          <p className="visual-hint">Маска включает прямоугольники и кисть. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
+          <p className="visual-hint">Маска включает прямоугольники, кисть, контуры и локальное выделение по цвету. Выделение по цвету не использует AI и требует ручного подтверждения. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
         </section>
         <section className="visual-panel">
           <div className="visual-panel-title"><ImagePlus size={20}/><h2>До / После</h2></div>

@@ -146,3 +146,9 @@
 .visual-brush-controls input{accent-color:#df3841;width:110px}
 .visual-stage-holder{max-height:600px}
 .visual-save{background:#343139;border-color:#8a5a62;margin-top:7px}
+
+/* v0.6 polygon selection controls */
+.visual-polygon-controls{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:0 0 12px;padding:10px;background:#24252b;border:1px solid #414249;border-radius:8px}
+.visual-polygon-controls span{flex:1;min-width:150px;color:#c5c5cb;font-size:10px;line-height:1.6}
+.visual-polygon-controls button{border:1px solid #666871;background:#34353c;color:#fff;border-radius:6px;padding:8px 10px;font-size:10px;display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.visual-polygon-controls button:disabled{opacity:.4;cursor:default}
