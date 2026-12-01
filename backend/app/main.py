@@ -473,6 +473,7 @@ async def preview_object_segmentation(
     y: int = Form(...),
     width: int = Form(...),
     height: int = Form(...),
+    points: Annotated[str | None, Form()] = None,
 ):
     """In-memory, local-only GrabCut proposal. Does not change jobs or source."""
     if file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
@@ -481,7 +482,22 @@ async def preview_object_segmentation(
     if not payload or len(payload) > MAX_FILE_BYTES:
         raise HTTPException(413, "Source image is empty or exceeds 25 MB")
     try:
-        png = segment_object(payload, (x, y, width, height))
+        if points is None:
+            png = segment_object(payload, (x, y, width, height))
+        else:
+            if len(points) > 16000:
+                raise ValueError("Слишком большой список точек.")
+            raw = json.loads(points)
+            if not isinstance(raw, list) or len(raw) > 100:
+                raise ValueError("Ожидается список до 100 точек.")
+            parsed = []
+            for item in raw:
+                if (not isinstance(item, dict) or set(item) != {"x", "y", "kind"}
+                        or type(item["x"]) is not int or type(item["y"]) is not int
+                        or item["kind"] not in ("foreground", "background")):
+                    raise ValueError("Некорректная уточняющая точка.")
+                parsed.append((item["x"], item["y"], item["kind"]))
+            png = segment_object(payload, (x, y, width, height), parsed)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return Response(
