@@ -31,8 +31,9 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Не удалось открыть Canvas');
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Не удалось открыть Canvas');
+  const ctx: CanvasRenderingContext2D = context;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
   // Inversion applies only to the base selection. Explicit protection always wins.
