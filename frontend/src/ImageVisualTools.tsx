@@ -27,7 +27,45 @@ function useLoadedImage(src: string | null) {
   return image;
 }
 
-function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false, locked: Region[] = []): HTMLCanvasElement {
+function snapProtection(r: Region, width: number, height: number, tolerance: number): Region {
+  const x = r.x <= tolerance ? 0 : Math.floor(r.x);
+  const y = r.y <= tolerance ? 0 : Math.floor(r.y);
+  const right = width - r.x - r.width <= tolerance ? width : Math.min(width, Math.ceil(r.x + r.width));
+  const bottom = height - r.y - r.height <= tolerance ? height : Math.min(height, Math.ceil(r.y + r.height));
+  return { x, y, width: right - x, height: bottom - y, kind: 'protect' };
+}
+
+// Separable square morphology; radius measured in original pixels.
+function refineBinary(pixels: ImageData, radius: number) {
+  if (!radius) return;
+  const { width: w, height: h, data } = pixels;
+  const r = Math.abs(radius), expand = radius > 0;
+  const first = new Uint8Array(w * h), next = new Uint8Array(w * h);
+  for (let i = 0; i < first.length; i++) first[i] = data[i * 4] >= 128 ? 1 : 0;
+  const value = (sum: number, count: number) => expand ? Number(sum > 0) : Number(sum === count);
+  for (let y = 0; y < h; y++) {
+    let sum = 0;
+    for (let x = 0; x <= Math.min(r, w - 1); x++) sum += first[y * w + x];
+    for (let x = 0; x < w; x++) {
+      next[y * w + x] = value(sum, Math.min(w - 1, x + r) - Math.max(0, x - r) + 1);
+      if (x - r >= 0) sum -= first[y * w + x - r];
+      if (x + r + 1 < w) sum += first[y * w + x + r + 1];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let sum = 0;
+    for (let y = 0; y <= Math.min(r, h - 1); y++) sum += next[y * w + x];
+    for (let y = 0; y < h; y++) {
+      const i = (y * w + x) * 4;
+      const v = 255 * value(sum, Math.min(h - 1, y + r) - Math.max(0, y - r) + 1);
+      data[i] = data[i + 1] = data[i + 2] = v; data[i + 3] = 255;
+      if (y - r >= 0) sum -= next[(y - r) * w + x];
+      if (y + r + 1 < h) sum += next[(y + r + 1) * w + x];
+    }
+  }
+}
+
+function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false, locked: Region[] = [], refinement = 0): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -86,6 +124,12 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
     ctx.putImageData(base, 0, 0);
     for (const action of actions.filter(a => kindOf(a) === 'protect')) paint(action);
   }
+  if (refinement) {
+    const adjusted = ctx.getImageData(0, 0, width, height);
+    refineBinary(adjusted, refinement);
+    ctx.putImageData(adjusted, 0, 0);
+    if (inverted) for (const action of actions.filter(a => kindOf(a) === 'protect')) paint(action);
+  }
   for (const region of locked) paint({ type: 'rect', region });
   // Brush edges are antialiased by Canvas; threshold to strict 0/255 before upload.
   const pixels = ctx.getImageData(0, 0, width, height);
@@ -111,6 +155,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [actions, setActions] = useState<MaskAction[]>([]);
   const [locked, setLocked] = useState<Region[]>([]);
+  const [snap, setSnap] = useState(true);
+  const [refinement, setRefinement] = useState(0);
   const [inverted, setInverted] = useState(false);
   const [maskView, setMaskView] = useState(false);
   const [draftStroke, setDraftStroke] = useState<BrushStroke | null>(null);
@@ -180,15 +226,22 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     y: (displayHeight - (source?.naturalHeight || 0) * imageScale) / 2 + pan.y,
   };
   const finalMask = useMemo(() => source && (actions.length || locked.length)
-    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked)
-    : null, [source, actions, inverted, locked]);
-  const editablePercent = useMemo(() => {
-    if (!finalMask) return 0;
+    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement)
+    : null, [source, actions, inverted, locked, refinement]);
+  const maskQC = useMemo(() => {
+    if (!finalMask) return null;
     const pixels = finalMask.getContext('2d')!.getImageData(0, 0, finalMask.width, finalMask.height).data;
-    let count = 0;
-    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] === 255) count++;
-    return 100 * count / (finalMask.width * finalMask.height);
-  }, [finalMask]);
+    let count = 0, invalid = 0, leaks = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] === 255) count++;
+      if ((pixels[i] !== 0 && pixels[i] !== 255) || pixels[i] !== pixels[i+1] || pixels[i] !== pixels[i+2] || pixels[i+3] !== 255) invalid++;
+    }
+    for (const z of locked) for (let y = z.y; y < z.y + z.height; y++) for (let x = z.x; x < z.x + z.width; x++) {
+      if (pixels[(y * finalMask.width + x) * 4] !== 0) leaks++;
+    }
+    return { percent: 100 * count / (finalMask.width * finalMask.height), invalid, leaks };
+  }, [finalMask, locked]);
+  const editablePercent = maskQC?.percent ?? 0;
 
   async function refreshJobs() {
     try {
@@ -216,6 +269,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   function resetEdits() {
     setActions([]);
     setLocked([]);
+    setRefinement(0);
     setInverted(false);
     setMaskView(false);
     setDraft(null);
@@ -238,7 +292,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     if (!selectedJob || !source || !actions.length) return;
     setJobStatus('Сохраняем PNG-маску…');
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked).toDataURL('image/png');
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement).toDataURL('image/png');
       const binary = await (await fetch(url)).blob();
       const form = new FormData();
       form.append('file', binary, sourceName.replace(/\.[^.]+$/, '') + '_mask.png');
@@ -376,7 +430,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     dragOrigin.current = null;
     if (draft && draft.width >= 2 && draft.height >= 2) {
       if (tool === 'object') setObjectBox(draft);
-      else if (tool === 'lock') setLocked(current => [...current, { ...draft, kind: 'protect' }]);
+      else if (tool === 'lock' && source) {
+        const zone = snapProtection(draft, source.naturalWidth, source.naturalHeight, snap ? 12 / imageScale : 0);
+        setLocked(current => [...current, zone]);
+      }
       else setActions(current => [...current, { type: 'rect', region: draft }]);
     }
     if (draftStroke) setActions(current => [...current, { type: 'brush', stroke: draftStroke }]);
@@ -485,7 +542,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       return;
     }
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked).toDataURL('image/png');
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement).toDataURL('image/png');
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = sourceName.replace(/\.[^.]+$/, '') + '_edit_mask.png';
@@ -631,6 +688,15 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <span>Независимая защита: {locked.length} зон. Выделите логотип, текст или плашку прямоугольником инструментом «Зафиксировать защиту». Эти зоны всегда чёрные в итоговой маске.</span>
             <button type="button" disabled={!locked.length} onClick={() => { if (window.confirm('Удалить последнюю независимую защитную зону?')) setLocked(z => z.slice(0, -1)); }}>Снять последнюю защиту</button>
           </div>
+          <div className="visual-polygon-controls">
+            <label><input type="checkbox" checked={snap} onChange={e => setSnap(e.target.checked)}/> Привязка защитных зон к краям (12 экранных px)</label>
+            <label>Граница разрешённой области: {refinement > 0 ? '+' : ''}{refinement} px
+              <input type="range" aria-label="Расширение или сужение маски" min="-10" max="10" step="1" value={refinement} disabled={!actions.length} onChange={e => { setRefinement(Number(e.target.value)); setMaskView(true); }}/>
+            </label>
+            <button type="button" onClick={() => setRefinement(0)} disabled={!refinement}>Сброс границы</button>
+            <span>Плюс расширяет белую область, минус сужает. Независимые зоны защиты не изменяются.</span>
+            {maskQC && <span role="status">MASK QC: {maskQC.invalid || maskQC.leaks ? 'FAIL' : 'PASS'} · небинарные пиксели: {maskQC.invalid} · нарушения защиты: {maskQC.leaks}{editablePercent === 0 || editablePercent === 100 ? ' · Внимание: одноцветная маска' : ''}</span>}
+          </div>
           <div className="visual-stage-holder" ref={holderRef}>
             {source ? (
               <Stage
@@ -709,10 +775,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <span>{source ? source.naturalWidth + ' × ' + source.naturalHeight + ' px' : 'Нет изображения'}</span>
             <span>{actions.length} действий · {editablePercent.toFixed(1)}% разрешено</span>
           </div>
-          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length}>
+          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <Download size={17}/> Скачать маску PNG (0 / 255)
           </button>
-          {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length}>
+          {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}
           {error && <div className="jm-error">{error}</div>}
