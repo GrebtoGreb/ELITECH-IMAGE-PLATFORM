@@ -107,3 +107,17 @@ allowed for active DRAFT jobs before execution. Existing main stays stable until
 - White = editable; black = protected. Later actions override earlier actions.
 - Never call AI or publish to WB without explicit later authorizations.
 - Do not merge until automated CI and user Mac acceptance tests pass.
+
+## v0.6.2 — Local Smart Object Selection (experimental)
+- [x] Opt-in local GrabCut preview API, in-memory only, with bounded preview resolution
+- [x] User draws bounding box, requests proposal and explicitly accepts/rejects
+- [x] Return transparent binary-alpha segmentation PNG; preserve uploaded source
+- [x] Accepted proposal can be corrected with existing allow/protect strokes and polygons
+- [x] No external AI calls, automatic writes, or WB publication
+- [ ] Verify on a Mac using real ELITECH product photos; protect all branded elements manually
+- [ ] Compare accurate shape and internal holes; inspect full-size binary mask
+- [ ] Evaluate higher-quality model-based segmentation; GrabCut has no semantic understanding
+
+Limits: GrabCut is a classical local computer-vision method, not prompt-based AI.
+The mask remains a proposal until manually accepted, and saving to a DRAFT job
+still requires the existing explicit Save button.

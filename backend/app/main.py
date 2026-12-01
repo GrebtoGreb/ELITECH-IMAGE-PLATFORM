@@ -18,6 +18,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
 
+from .segmentation import segment_object
+
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
 JOBS.mkdir(parents=True, exist_ok=True)
@@ -462,6 +464,46 @@ def archive_job(job_id: str):
 @app.post("/api/jobs/{job_id}/restore")
 def restore_job(job_id: str):
     return set_archived(job_id, False)
+
+
+@app.post("/api/segmentation/preview")
+async def preview_object_segmentation(
+    file: UploadFile = File(...),
+    x: int = Form(...),
+    y: int = Form(...),
+    width: int = Form(...),
+    height: int = Form(...),
+    points: Annotated[str | None, Form()] = None,
+):
+    """In-memory, local-only GrabCut proposal. Does not change jobs or source."""
+    if file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(415, "Unsupported input image type")
+    payload = await file.read(MAX_FILE_BYTES + 1)
+    if not payload or len(payload) > MAX_FILE_BYTES:
+        raise HTTPException(413, "Source image is empty or exceeds 25 MB")
+    try:
+        if points is None:
+            png = segment_object(payload, (x, y, width, height))
+        else:
+            if len(points) > 16000:
+                raise ValueError("Слишком большой список точек.")
+            raw = json.loads(points)
+            if not isinstance(raw, list) or len(raw) > 100:
+                raise ValueError("Ожидается список до 100 точек.")
+            parsed = []
+            for item in raw:
+                if (not isinstance(item, dict) or set(item) != {"x", "y", "kind"}
+                        or type(item["x"]) is not int or type(item["y"]) is not int
+                        or item["kind"] not in ("foreground", "background")):
+                    raise ValueError("Некорректная уточняющая точка.")
+                parsed.append((item["x"], item["y"], item["kind"]))
+            png = segment_object(payload, (x, y, width, height), parsed)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(
+        content=png, media_type="image/png",
+        headers={"Cache-Control": "no-store", "X-Segmentation-Status": "proposal-only"},
+    )
 
 
 @app.post("/api/jobs/{job_id}/mask")
