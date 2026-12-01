@@ -8,6 +8,7 @@ type Region = { x: number; y: number; width: number; height: number; kind: 'allo
 type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number };
 type PolygonRegion = { kind: 'allow' | 'protect'; points: number[] };
 type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | { type: 'polygon'; polygon: PolygonRegion } | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
+type RefinePoint = { x: number; y: number; kind: 'foreground' | 'background' };
 type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
@@ -100,6 +101,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [objectBox, setObjectBox] = useState<Region | null>(null);
   const [objectPending, setObjectPending] = useState<(ColorSelection & { kind: 'allow' | 'protect' }) | null>(null);
   const [objectBusy, setObjectBusy] = useState(false);
+  const [refinePoints, setRefinePoints] = useState<RefinePoint[]>([]);
+  const [refineMode, setRefineMode] = useState<'box' | 'foreground' | 'background'>('box');
+  const proposalRequest = useRef(0);
   const [objectMessage, setObjectMessage] = useState('');
   const [pendingColorSelection, setPendingColorSelection] = useState<(ColorSelection & { kind: 'allow' | 'protect' }) | null>(null);
   const [jobs, setJobs] = useState<JobOption[]>([]);
@@ -229,6 +233,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     setPolygonPoints([]);
     setPolygonHover(null);
     setPendingColorSelection(null);
+    proposalRequest.current++;
+    setObjectBusy(false);
+    setRefinePoints([]);
+    setRefineMode('box');
     setObjectBox(null);
     setObjectPending(null);
     setObjectMessage('');
@@ -298,6 +306,22 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const stage = event.target.getStage();
     const pos = point(stage);
     if (!pos) return;
+    if (tool === 'object' && objectBusy) return;
+    if (tool === 'object' && refineMode !== 'box') {
+      if (!objectBox || !source || refinePoints.length >= 100) return;
+      const x = Math.min(source.naturalWidth - 1, Math.floor(pos.x));
+      const y = Math.min(source.naturalHeight - 1, Math.floor(pos.y));
+      if (refineMode === 'foreground' && (x < Math.floor(objectBox.x) || y < Math.floor(objectBox.y)
+          || x >= Math.floor(objectBox.x) + Math.floor(objectBox.width)
+          || y >= Math.floor(objectBox.y) + Math.floor(objectBox.height))) {
+        setObjectMessage('Точка товара должна быть внутри рамки.');
+        return;
+      }
+      setRefinePoints(current => [...current, { x, y, kind: refineMode }]);
+      setObjectPending(null);
+      setObjectMessage('Точка добавлена. Пересчитайте маску.');
+      return;
+    }
     if (tool === 'smart-allow' || tool === 'smart-protect') {
       if (!source) return;
       try {
@@ -324,7 +348,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       return;
     }
     dragOrigin.current = pos;
-    if (tool === 'object') { setObjectPending(null); setObjectBox(null); setObjectMessage(''); }
+    if (tool === 'object') { setObjectPending(null); setObjectBox(null); setObjectMessage(''); setRefinePoints([]); }
     setDraft({ ...pos, width: 0, height: 0, kind: tool === 'protect' ? 'protect' : 'allow' });
   }
 
@@ -387,6 +411,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       setPolygonHover(null);
     }
     setPendingColorSelection(null);
+    proposalRequest.current++;
+    setObjectBusy(false);
+    setRefinePoints([]);
+    setRefineMode('box');
     setObjectBox(null);
     setObjectPending(null);
     setObjectMessage('');
@@ -395,6 +423,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
 
   async function proposeObjectMask() {
     if (!objectBox || !sourceUrl || !source || objectBusy) return;
+    const requestId = ++proposalRequest.current;
     setObjectBusy(true);
     setObjectMessage('Локальное выделение объекта…');
     setObjectPending(null);
@@ -408,6 +437,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       form.append('y', String(Math.floor(objectBox.y)));
       form.append('width', String(Math.floor(objectBox.width)));
       form.append('height', String(Math.floor(objectBox.height)));
+      form.append('points', JSON.stringify(refinePoints));
       const response = await fetch(API_BASE + '/api/segmentation/preview', { method: 'POST', body: form });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
@@ -449,11 +479,12 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       ctx.putImageData(pixels, 0, 0);
       overlayCtx.putImageData(displayPixels, 0, 0);
       if (!selected) throw new Error('Область объекта пуста');
+      if (requestId !== proposalRequest.current) return;
       setObjectPending({ mask, overlay, width, height, coverage: selected / (width * height), kind: 'allow' });
       setObjectMessage('Это только предложение: проверьте границы, затем подтвердите или измените рамку.');
     } catch (err) {
-      setObjectMessage('Ошибка: ' + (err instanceof Error ? err.message : String(err)));
-    } finally { setObjectBusy(false); }
+      if (requestId === proposalRequest.current) setObjectMessage('Ошибка: ' + (err instanceof Error ? err.message : String(err)));
+    } finally { if (requestId === proposalRequest.current) setObjectBusy(false); }
   }
 
   function downloadMask() {
@@ -563,19 +594,28 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <div className="visual-polygon-controls">
               <span>Обведите товар прямоугольником, оставив немного фона по краям. Локальный GrabCut предложит маску — автоматическое распознавание не гарантируется.</span>
               <button type="button" onClick={proposeObjectMask} disabled={!objectBox || objectBusy}>
-                {objectBusy ? 'Выделение…' : 'Предложить маску'}
+                {objectBusy ? 'Выделение…' : refinePoints.length ? 'Пересчитать маску' : 'Предложить маску'}
               </button>
+              {objectBox && <>
+                <button type="button" disabled={objectBusy} onClick={() => setRefineMode('foreground')} className={refineMode === 'foreground' ? 'active' : ''}>Это товар +</button>
+                <button type="button" disabled={objectBusy} onClick={() => setRefineMode('background')} className={refineMode === 'background' ? 'active' : ''}>Это фон −</button>
+                <button type="button" disabled={objectBusy} onClick={() => { setRefineMode('box'); }}>Новая рамка</button>
+                <button type="button" disabled={objectBusy || !refinePoints.length} onClick={() => {
+                  setRefinePoints(p => p.slice(0, -1)); setObjectPending(null); setObjectMessage('Пересчитайте маску.');
+                }}>Убрать точку</button>
+                <span>Точки: {refinePoints.length}/100. Добавьте точки и пересчитайте маску.</span>
+              </>}
               {objectPending && <>
                 <span>Предложение: ≈{(objectPending.coverage * 100).toFixed(1)}% изображения. Проверьте границы!</span>
                 <button type="button" onClick={() => {
                   setActions(current => [...current, { type: 'raster', region: objectPending }]);
-                  setObjectPending(null); setObjectBox(null);
+                  setObjectPending(null); setObjectBox(null); setRefinePoints([]); setRefineMode('box');
                   setObjectMessage('Маска добавлена. Уточните её кистями или защитными контурами перед сохранением.');
                 }}>Принять маску</button>
               </>}
               <button type="button" onClick={() => {
-                setObjectBox(null); setObjectPending(null); setObjectMessage('');
-              }} disabled={!objectBox && !objectPending}>Отмена</button>
+                proposalRequest.current++; setObjectBusy(false); setRefinePoints([]); setRefineMode('box'); setObjectBox(null); setObjectPending(null); setObjectMessage('');
+              }} disabled={!objectBox && !objectPending && !objectBusy}>Отмена</button>
               {objectMessage && <span role="status">{objectMessage}</span>}
             </div>
           )}
@@ -626,6 +666,14 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                         stroke="#f6c55e" strokeWidth={2 / imageScale} dash={[9 / imageScale, 5 / imageScale]}
                         listening={false}/>
                     )}
+                    {tool === 'object' && refinePoints.map((p, i) => (
+                      <Group key={'refine-' + i} x={p.x} y={p.y} listening={false}>
+                        <Rect x={-6 / imageScale} y={-6 / imageScale} width={12 / imageScale} height={12 / imageScale}
+                          cornerRadius={6 / imageScale} fill={p.kind === 'foreground' ? '#16a34a' : '#dc2626'} stroke="white" strokeWidth={1 / imageScale}/>
+                        <Line points={[-3 / imageScale, 0, 3 / imageScale, 0]} stroke="white" strokeWidth={1.5 / imageScale}/>
+                        {p.kind === 'foreground' && <Line points={[0, -3 / imageScale, 0, 3 / imageScale]} stroke="white" strokeWidth={1.5 / imageScale}/>}
+                      </Group>
+                    ))}
                     {pendingColorSelection && (
                       <KonvaImage image={pendingColorSelection.overlay} width={source.naturalWidth}
                         height={source.naturalHeight} listening={false}/>
