@@ -9,7 +9,7 @@ type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number }
 type PolygonRegion = { kind: 'allow' | 'protect'; points: number[] };
 type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | { type: 'polygon'; polygon: PolygonRegion } | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
 type RefinePoint = { x: number; y: number; kind: 'foreground' | 'background' };
-type Tool = 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
+type Tool = 'lock' | 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -27,7 +27,7 @@ function useLoadedImage(src: string | null) {
   return image;
 }
 
-function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false): HTMLCanvasElement {
+function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false, locked: Region[] = []): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -85,6 +85,7 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
     ctx.putImageData(base, 0, 0);
     for (const action of actions.filter(a => kindOf(a) === 'protect')) paint(action);
   }
+  for (const region of locked) paint({ type: 'rect', region });
   // Brush edges are antialiased by Canvas; threshold to strict 0/255 before upload.
   const pixels = ctx.getImageData(0, 0, width, height);
   for (let i = 0; i < pixels.data.length; i += 4) {
@@ -108,6 +109,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [actions, setActions] = useState<MaskAction[]>([]);
+  const [locked, setLocked] = useState<Region[]>([]);
   const [inverted, setInverted] = useState(false);
   const [maskView, setMaskView] = useState(false);
   const [draftStroke, setDraftStroke] = useState<BrushStroke | null>(null);
@@ -176,9 +178,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     x: (containerWidth - (source?.naturalWidth || 0) * imageScale) / 2 + pan.x,
     y: (displayHeight - (source?.naturalHeight || 0) * imageScale) / 2 + pan.y,
   };
-  const finalMask = useMemo(() => source && actions.length
-    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted)
-    : null, [source, actions, inverted]);
+  const finalMask = useMemo(() => source && (actions.length || locked.length)
+    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked)
+    : null, [source, actions, inverted, locked]);
   const editablePercent = useMemo(() => {
     if (!finalMask) return 0;
     const pixels = finalMask.getContext('2d')!.getImageData(0, 0, finalMask.width, finalMask.height).data;
@@ -212,6 +214,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
 
   function resetEdits() {
     setActions([]);
+    setLocked([]);
     setInverted(false);
     setMaskView(false);
     setDraft(null);
@@ -234,7 +237,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     if (!selectedJob || !source || !actions.length) return;
     setJobStatus('Сохраняем PNG-маску…');
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted).toDataURL('image/png');
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked).toDataURL('image/png');
       const binary = await (await fetch(url)).blob();
       const form = new FormData();
       form.append('file', binary, sourceName.replace(/\.[^.]+$/, '') + '_mask.png');
@@ -292,7 +295,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const stage = event.target.getStage();
     const pos = point(stage);
     if (!pos) return;
-    if ((maskView || inverted) && tool !== 'pan') return;
+    if ((maskView || inverted) && tool !== 'pan' && tool !== 'lock') return;
     if (tool === 'object' && objectBusy) return;
     if (tool === 'object' && refineMode !== 'box') {
       if (!objectBox || !source || refinePoints.length >= 100) return;
@@ -336,7 +339,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     }
     dragOrigin.current = pos;
     if (tool === 'object') { setObjectPending(null); setObjectBox(null); setObjectMessage(''); setRefinePoints([]); }
-    setDraft({ ...pos, width: 0, height: 0, kind: tool === 'protect' ? 'protect' : 'allow' });
+    setDraft({ ...pos, width: 0, height: 0, kind: tool === 'protect' || tool === 'lock' ? 'protect' : 'allow' });
   }
 
   function move(event: any) {
@@ -372,6 +375,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     dragOrigin.current = null;
     if (draft && draft.width >= 2 && draft.height >= 2) {
       if (tool === 'object') setObjectBox(draft);
+      else if (tool === 'lock') setLocked(current => [...current, { ...draft, kind: 'protect' }]);
       else setActions(current => [...current, { type: 'rect', region: draft }]);
     }
     if (draftStroke) setActions(current => [...current, { type: 'brush', stroke: draftStroke }]);
@@ -480,7 +484,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       return;
     }
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted).toDataURL('image/png');
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked).toDataURL('image/png');
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = sourceName.replace(/\.[^.]+$/, '') + '_edit_mask.png';
@@ -542,13 +546,16 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <button type="button" className={tool === 'object' ? 'active' : ''} onClick={() => selectTool('object')}>
               <Pentagon size={15}/> Выделить объект
             </button>
+            <button type="button" className={tool === 'lock' ? 'active' : ''} onClick={() => { selectTool('lock'); setMaskView(false); }}>
+              <ShieldCheck size={15}/> Зафиксировать защиту
+            </button>
             <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => selectTool('pan')}>
               <Hand size={15}/> Рука
             </button>
             <button type="button" onClick={() => { setActions(current => current.slice(0, -1)); setInverted(false); setMaskView(false); }} disabled={!actions.length}>
               <RotateCcw size={15}/> Отменить
             </button>
-            <button type="button" onClick={() => resetEdits()} disabled={!actions.length && zoom === 1}>
+            <button type="button" onClick={() => resetEdits()} disabled={!actions.length && !locked.length && zoom === 1}>
               <Minus size={15}/> Сброс
             </button>
           </div>
@@ -612,12 +619,16 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>100%</button>
           </div>
           <div className="visual-polygon-controls">
-            <button type="button" disabled={!finalMask} onClick={() => setMaskView(v => !v)}>{maskView ? 'Показать оригинал' : 'Чёрно-белая маска'}</button>
+            <button type="button" disabled={!finalMask} onClick={() => { if (maskView && inverted) selectTool('lock'); setMaskView(v => !v); }}>{maskView ? 'Показать оригинал' : 'Чёрно-белая маска'}</button>
             <button type="button" disabled={!finalMask || !actions.some(a => (a.type === 'brush' ? a.stroke.kind : a.type === 'polygon' ? a.polygon.kind : a.region.kind) === 'allow') || !!objectPending || objectBusy || !!pendingColorSelection || !!draft || !!draftStroke || polygonPoints.length > 0}
               onClick={() => { setInverted(v => !v); setMaskView(true); }}>
               {inverted ? 'Вернуть выделение' : 'Инвертировать выделение'}
             </button>
-            <span>{inverted ? 'Инверсия: явные защитные области остаются чёрными. Для правок верните исходное выделение.' : maskView ? 'Просмотр итоговой маски: белое — разрешено, чёрное — защищено. Для правок вернитесь к оригиналу.' : 'Проверяйте итоговую маску перед сохранением.'}</span>
+            <span>{inverted ? 'Инверсия: явные защитные области остаются чёрными. Для обычных правок верните исходное выделение. Независимую защиту можно добавить в режиме оригинала.' : maskView ? 'Просмотр итоговой маски: белое — разрешено, чёрное — защищено. Для правок вернитесь к оригиналу.' : 'Проверяйте итоговую маску перед сохранением.'}</span>
+          </div>
+          <div className="visual-polygon-controls">
+            <span>Независимая защита: {locked.length} зон. Выделите логотип, текст или плашку прямоугольником инструментом «Зафиксировать защиту». Эти зоны всегда чёрные в итоговой маске.</span>
+            <button type="button" disabled={!locked.length} onClick={() => { if (window.confirm('Удалить последнюю независимую защитную зону?')) setLocked(z => z.slice(0, -1)); }}>Снять последнюю защиту</button>
           </div>
           <div className="visual-stage-holder" ref={holderRef}>
             {source ? (
@@ -685,7 +696,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                         y={polygonPoints[i * 2 + 1] - 3 / imageScale}
                         width={6 / imageScale} height={6 / imageScale} fill="#ffffff" listening={false}/>
                     ))}
-                    {(maskView || inverted) && finalMask && <KonvaImage image={finalMask} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>}
+                    {(maskView || (inverted && tool !== 'lock')) && finalMask && <KonvaImage image={finalMask} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>}
+                    {!maskView && locked.map((z, i) => <Rect key={'locked-' + i} x={z.x} y={z.y} width={z.width} height={z.height} fill="rgba(239,68,68,0.24)" stroke="#ff5454" strokeWidth={2 / imageScale} dash={[6 / imageScale, 3 / imageScale]} listening={false}/>)}
+                    {!maskView && inverted && tool === 'lock' && draft && <Rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#ff5454" strokeWidth={2 / imageScale} listening={false}/>}
                   </Group>
                 </Layer>
               </Stage>
