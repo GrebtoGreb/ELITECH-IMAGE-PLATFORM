@@ -27,7 +27,7 @@ function useLoadedImage(src: string | null) {
   return image;
 }
 
-function exportBinaryMask(width: number, height: number, actions: MaskAction[]): string {
+function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -35,7 +35,10 @@ function exportBinaryMask(width: number, height: number, actions: MaskAction[]):
   if (!ctx) throw new Error('Не удалось открыть Canvas');
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
-  for (const action of actions) {
+  // Inversion applies only to the base selection. Explicit protection always wins.
+  const kindOf = (a: MaskAction) => a.type === 'brush' ? a.stroke.kind : a.type === 'polygon' ? a.polygon.kind : a.region.kind;
+  const ordered = inverted ? actions.filter(a => kindOf(a) === 'allow') : actions;
+  function paint(action: MaskAction) {
     const kind = action.type === 'rect' ? action.region.kind
       : action.type === 'brush' ? action.stroke.kind : action.type === 'polygon' ? action.polygon.kind : action.region.kind;
     ctx.fillStyle = kind === 'allow' ? '#ffffff' : '#000000';
@@ -71,6 +74,17 @@ function exportBinaryMask(width: number, height: number, actions: MaskAction[]):
       } else ctx.stroke();
     }
   }
+  for (const action of ordered) paint(action);
+  if (inverted) {
+    const base = ctx.getImageData(0, 0, width, height);
+    for (let i = 0; i < base.data.length; i += 4) {
+      const v = base.data[i] >= 128 ? 0 : 255;
+      base.data[i] = base.data[i + 1] = base.data[i + 2] = v;
+      base.data[i + 3] = 255;
+    }
+    ctx.putImageData(base, 0, 0);
+    for (const action of actions.filter(a => kindOf(a) === 'protect')) paint(action);
+  }
   // Brush edges are antialiased by Canvas; threshold to strict 0/255 before upload.
   const pixels = ctx.getImageData(0, 0, width, height);
   for (let i = 0; i < pixels.data.length; i += 4) {
@@ -81,7 +95,7 @@ function exportBinaryMask(width: number, height: number, actions: MaskAction[]):
     pixels.data[i + 3] = 255;
   }
   ctx.putImageData(pixels, 0, 0);
-  return canvas.toDataURL('image/png');
+  return canvas;
 }
 
 type Props = { initialSourceUrl?: string | null; initialSourceName?: string | null };
@@ -94,6 +108,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [actions, setActions] = useState<MaskAction[]>([]);
+  const [inverted, setInverted] = useState(false);
+  const [maskView, setMaskView] = useState(false);
   const [draftStroke, setDraftStroke] = useState<BrushStroke | null>(null);
   const [polygonPoints, setPolygonPoints] = useState<number[]>([]);
   const [polygonHover, setPolygonHover] = useState<{ x: number; y: number } | null>(null);
@@ -160,48 +176,16 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     x: (containerWidth - (source?.naturalWidth || 0) * imageScale) / 2 + pan.x,
     y: (displayHeight - (source?.naturalHeight || 0) * imageScale) / 2 + pan.y,
   };
+  const finalMask = useMemo(() => source && actions.length
+    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted)
+    : null, [source, actions, inverted]);
   const editablePercent = useMemo(() => {
-    if (!source || !actions.length) return 0;
+    if (!finalMask) return 0;
+    const pixels = finalMask.getContext('2d')!.getImageData(0, 0, finalMask.width, finalMask.height).data;
     let count = 0;
-    const rasterAlpha = new Map<MaskAction, Uint8ClampedArray>();
-    for (const action of actions) if (action.type === 'raster') {
-      const region = action.region;
-      rasterAlpha.set(action, region.mask.getContext('2d')!.getImageData(0, 0, region.width, region.height).data);
-    }
-    for (let y = 0; y < 100; y++) {
-      for (let x = 0; x < 100; x++) {
-        const px = (x + .5) * source.naturalWidth / 100;
-        const py = (y + .5) * source.naturalHeight / 100;
-        let allowed = false;
-        for (const action of actions) {
-          if (action.type === 'rect') {
-            const r = action.region;
-            if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) allowed = r.kind === 'allow';
-          } else if (action.type === 'raster') {
-            const ix = Math.min(action.region.width - 1, Math.floor(px * action.region.width / source.naturalWidth));
-            const iy = Math.min(action.region.height - 1, Math.floor(py * action.region.height / source.naturalHeight));
-            if (rasterAlpha.get(action)?.[(iy * action.region.width + ix) * 4 + 3]) allowed = action.region.kind === 'allow';
-          } else if (action.type === 'polygon') {
-            const pts = action.polygon.points;
-            let inside = false;
-            for (let i = 0, j = pts.length / 2 - 1; i < pts.length / 2; j = i++) {
-              const xi = pts[i * 2], yi = pts[i * 2 + 1];
-              const xj = pts[j * 2], yj = pts[j * 2 + 1];
-              if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
-            }
-            if (inside) allowed = action.polygon.kind === 'allow';
-          } else {
-            const p = action.stroke.points, radius = action.stroke.size / 2;
-            for (let k = 0; k < p.length; k += 2) {
-              if (Math.hypot(px - p[k], py - p[k + 1]) <= radius) allowed = action.stroke.kind === 'allow';
-            }
-          }
-        }
-        if (allowed) count++;
-      }
-    }
-    return count / 100;
-  }, [source, actions]);
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] === 255) count++;
+    return 100 * count / (finalMask.width * finalMask.height);
+  }, [finalMask]);
 
   async function refreshJobs() {
     try {
@@ -228,6 +212,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
 
   function resetEdits() {
     setActions([]);
+    setInverted(false);
+    setMaskView(false);
     setDraft(null);
     setDraftStroke(null);
     setPolygonPoints([]);
@@ -248,7 +234,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     if (!selectedJob || !source || !actions.length) return;
     setJobStatus('Сохраняем PNG-маску…');
     try {
-      const url = exportBinaryMask(source.naturalWidth, source.naturalHeight, actions);
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted).toDataURL('image/png');
       const binary = await (await fetch(url)).blob();
       const form = new FormData();
       form.append('file', binary, sourceName.replace(/\.[^.]+$/, '') + '_mask.png');
@@ -306,6 +292,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const stage = event.target.getStage();
     const pos = point(stage);
     if (!pos) return;
+    if ((maskView || inverted) && tool !== 'pan') return;
     if (tool === 'object' && objectBusy) return;
     if (tool === 'object' && refineMode !== 'box') {
       if (!objectBox || !source || refinePoints.length >= 100) return;
@@ -493,7 +480,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
       return;
     }
     try {
-      const url = exportBinaryMask(source.naturalWidth, source.naturalHeight, actions);
+      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted).toDataURL('image/png');
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = sourceName.replace(/\.[^.]+$/, '') + '_edit_mask.png';
@@ -558,7 +545,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <button type="button" className={tool === 'pan' ? 'active' : ''} onClick={() => selectTool('pan')}>
               <Hand size={15}/> Рука
             </button>
-            <button type="button" onClick={() => setActions(current => current.slice(0, -1))} disabled={!actions.length}>
+            <button type="button" onClick={() => { setActions(current => current.slice(0, -1)); setInverted(false); setMaskView(false); }} disabled={!actions.length}>
               <RotateCcw size={15}/> Отменить
             </button>
             <button type="button" onClick={() => resetEdits()} disabled={!actions.length && zoom === 1}>
@@ -624,6 +611,14 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <label>Масштаб: {Math.round(zoom * 100)}% <input aria-label="Масштаб" type="range" min="1" max="5" step="0.25" value={zoom} onChange={e => setZoom(Number(e.target.value))}/></label>
             <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>100%</button>
           </div>
+          <div className="visual-polygon-controls">
+            <button type="button" disabled={!finalMask} onClick={() => setMaskView(v => !v)}>{maskView ? 'Показать оригинал' : 'Чёрно-белая маска'}</button>
+            <button type="button" disabled={!finalMask || !actions.some(a => (a.type === 'brush' ? a.stroke.kind : a.type === 'polygon' ? a.polygon.kind : a.region.kind) === 'allow') || !!objectPending || objectBusy || !!pendingColorSelection || !!draft || !!draftStroke || polygonPoints.length > 0}
+              onClick={() => { setInverted(v => !v); setMaskView(true); }}>
+              {inverted ? 'Вернуть выделение' : 'Инвертировать выделение'}
+            </button>
+            <span>{inverted ? 'Инверсия: явные защитные области остаются чёрными. Для правок верните исходное выделение.' : maskView ? 'Просмотр итоговой маски: белое — разрешено, чёрное — защищено. Для правок вернитесь к оригиналу.' : 'Проверяйте итоговую маску перед сохранением.'}</span>
+          </div>
           <div className="visual-stage-holder" ref={holderRef}>
             {source ? (
               <Stage
@@ -635,7 +630,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                 <Layer>
                   <Group x={transform.x} y={transform.y} scaleX={imageScale} scaleY={imageScale}>
                     <KonvaImage image={source} width={source.naturalWidth} height={source.naturalHeight}/>
-                    {[...actions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
+                    {!maskView && !inverted && [...actions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
                       ...(draftStroke ? [{ type: 'brush' as const, stroke: draftStroke }] : [])].map((action, index) =>
                       action.type === 'rect' ?
                         <Rect key={index}
@@ -657,16 +652,16 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                           stroke={action.stroke.kind === 'allow' ? 'rgba(82,231,125,0.72)' : 'rgba(255,80,90,0.72)'}
                           lineCap="round" lineJoin="round" listening={false}/>
                     )}
-                    {objectPending && (
+                    {!maskView && !inverted && objectPending && (
                       <KonvaImage image={objectPending.overlay} width={source.naturalWidth}
                         height={source.naturalHeight} listening={false}/>
                     )}
-                    {objectBox && !objectPending && (
+                    {!maskView && !inverted && objectBox && !objectPending && (
                       <Rect x={objectBox.x} y={objectBox.y} width={objectBox.width} height={objectBox.height}
                         stroke="#f6c55e" strokeWidth={2 / imageScale} dash={[9 / imageScale, 5 / imageScale]}
                         listening={false}/>
                     )}
-                    {tool === 'object' && refinePoints.map((p, i) => (
+                    {!maskView && !inverted && tool === 'object' && refinePoints.map((p, i) => (
                       <Group key={'refine-' + i} x={p.x} y={p.y} listening={false}>
                         <Rect x={-6 / imageScale} y={-6 / imageScale} width={12 / imageScale} height={12 / imageScale}
                           cornerRadius={6 / imageScale} fill={p.kind === 'foreground' ? '#16a34a' : '#dc2626'} stroke="white" strokeWidth={1 / imageScale}/>
@@ -674,22 +669,23 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                         {p.kind === 'foreground' && <Line points={[0, -3 / imageScale, 0, 3 / imageScale]} stroke="white" strokeWidth={1.5 / imageScale}/>}
                       </Group>
                     ))}
-                    {pendingColorSelection && (
+                    {!maskView && !inverted && pendingColorSelection && (
                       <KonvaImage image={pendingColorSelection.overlay} width={source.naturalWidth}
                         height={source.naturalHeight} listening={false}/>
                     )}
-                    {polygonPoints.length >= 2 && (
+                    {!maskView && !inverted && polygonPoints.length >= 2 && (
                       <Line
                         points={[...polygonPoints, ...(polygonHover ? [polygonHover.x, polygonHover.y] : [])]}
                         stroke={tool === 'polygon-protect' ? '#fa6063' : '#63db84'}
                         strokeWidth={2 / imageScale} dash={[7 / imageScale, 4 / imageScale]}
                         lineCap="round" listening={false}/>
                     )}
-                    {polygonPoints.length >= 2 && Array.from({ length: polygonPoints.length / 2 }, (_, i) => (
+                    {!maskView && !inverted && polygonPoints.length >= 2 && Array.from({ length: polygonPoints.length / 2 }, (_, i) => (
                       <Rect key={'vertex-' + i} x={polygonPoints[i * 2] - 3 / imageScale}
                         y={polygonPoints[i * 2 + 1] - 3 / imageScale}
                         width={6 / imageScale} height={6 / imageScale} fill="#ffffff" listening={false}/>
                     ))}
+                    {(maskView || inverted) && finalMask && <KonvaImage image={finalMask} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>}
                   </Group>
                 </Layer>
               </Stage>
@@ -697,7 +693,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
           </div>
           <div className="visual-stage-meta">
             <span>{source ? source.naturalWidth + ' × ' + source.naturalHeight + ' px' : 'Нет изображения'}</span>
-            <span>{actions.length} действий · ≈{editablePercent.toFixed(1)}% разрешено</span>
+            <span>{actions.length} действий · {editablePercent.toFixed(1)}% разрешено</span>
           </div>
           <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length}>
             <Download size={17}/> Скачать маску PNG (0 / 255)
@@ -706,7 +702,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}
           {error && <div className="jm-error">{error}</div>}
-          <p className="visual-hint">Маска включает прямоугольники, кисть, контуры, локальное выделение по цвету и подтверждённые предложения выделения объекта. Выделение по цвету не использует AI и требует ручного подтверждения. Поздние мазки перекрывают ранние. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
+          <p className="visual-hint">Маска включает прямоугольники, кисть, контуры, локальное выделение по цвету и подтверждённые предложения выделения объекта. Выделение по цвету не использует AI и требует ручного подтверждения. В обычном режиме поздние мазки перекрывают ранние. При инверсии явно защищённые области остаются чёрными. Для перемещения увеличенного изображения включи инструмент «Рука». Сохранение маски не изменяет оригинал и не запускает AI.</p>
         </section>
         <section className="visual-panel">
           <div className="visual-panel-title"><ImagePlus size={20}/><h2>До / После</h2></div>
