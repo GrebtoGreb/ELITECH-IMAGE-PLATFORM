@@ -265,6 +265,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   useEffect(() => () => { if (pixelResult) URL.revokeObjectURL(pixelResult.src); }, [pixelResult]);
 
   const activeDiff = activePixelResult && diffResult?.finalSrc === activePixelResult.src ? diffResult : null;
+  const canDownloadFinal = !!activeDiff && !diffBusy && !diffMessage &&
+    activeDiff.report.qc === 'PASS' && activeDiff.report.protection_violations === 0 &&
+    activeDiff.report.allowed_candidate_mismatches === 0;
   useEffect(() => {
     diffRequest.current++;
     setDiffResult(null);
@@ -280,6 +283,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     const id = ++diffRequest.current;
     const finalSrc = activePixelResult.src;
     setDiffBusy(true);
+    setDiffResult(null);
+    setShowDiff(false);
     setDiffMessage('');
     try {
       const responses = await Promise.all([fetch(sourceUrl), fetch(result.src), fetch(finalSrc)]);
@@ -936,7 +941,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
                   a.click();
                 }}><Download size={15}/> Скачать карту PNG</button>
               </>}
-              <button type="button" disabled={activeDiff?.report.qc === 'FAIL'} onClick={() => {
+              <span role="status">{canDownloadFinal ? 'Экспорт FINAL разрешён: DIFFERENCE QC PASS.' : 'Экспорт FINAL заблокирован до успешного DIFFERENCE QC.'}</span>
+              <button type="button" disabled={!canDownloadFinal} onClick={() => {
+                if (!canDownloadFinal) return;
                 const a = document.createElement('a');
                 a.href = activePixelResult.src;
                 a.download = sourceName.replace(/\.[^.]+$/, '') + '_pixel_lock.png';
