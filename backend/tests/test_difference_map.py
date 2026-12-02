@@ -28,7 +28,7 @@ class DifferenceMapTests(unittest.TestCase):
         with Image.open(io.BytesIO(data)) as im:
             self.assertEqual(im.size, (4,1))
             self.assertEqual(im.format, "PNG")
-            return list(im.getdata()), report
+            return [im.getpixel((x, 0)) for x in range(im.width)], report
 
     def test_final_categories_and_counts(self):
         pixels, report = self.audit()
