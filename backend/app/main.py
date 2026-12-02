@@ -41,6 +41,9 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["*"],
+    expose_headers=["X-Pixel-Lock-Mode", "X-Pixel-Lock-QC", "X-Pixel-Lock-Protected-Changes",
+                    "X-Pixel-Lock-Result-Changes", "X-Pixel-Lock-Violations",
+                    "X-Pixel-Lock-Allowed-Pixels", "X-Pixel-Lock-Protected-Pixels"],
 )
 
 
