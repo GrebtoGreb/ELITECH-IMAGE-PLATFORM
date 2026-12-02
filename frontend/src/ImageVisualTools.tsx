@@ -150,6 +150,11 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
   const [pixelResult, setPixelResult] = useState<{ src: string; mask: HTMLCanvasElement; original: string; candidate: string; restored: number; changed: number; violations: number } | null>(null);
+  const [diffResult, setDiffResult] = useState<{src: string; finalSrc: string; report: {mode: 'candidate' | 'final'; qc: string; width: number; height: number; allowed_pixels: number; protected_pixels: number; candidate_protected_changes: number; restored_pixels: number; final_changed_pixels: number; protection_violations: number; allowed_candidate_mismatches: number; map_counts: Record<string, number>}} | null>(null);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffMessage, setDiffMessage] = useState('');
+  const [showDiff, setShowDiff] = useState(false);
+  const diffRequest = useRef(0);
   const [pixelBusy, setPixelBusy] = useState(false);
   const [pixelMessage, setPixelMessage] = useState('');
   const [compareFinal, setCompareFinal] = useState(false);
@@ -258,6 +263,64 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     return () => { pixelRequest.current++; };
   }, [sourceUrl, result?.src, finalMask]);
   useEffect(() => () => { if (pixelResult) URL.revokeObjectURL(pixelResult.src); }, [pixelResult]);
+
+  const activeDiff = activePixelResult && diffResult?.finalSrc === activePixelResult.src ? diffResult : null;
+  useEffect(() => {
+    diffRequest.current++;
+    setDiffResult(null);
+    setDiffBusy(false);
+    setDiffMessage('');
+    setShowDiff(false);
+    return () => { diffRequest.current++; };
+  }, [activePixelResult?.src]);
+  useEffect(() => () => { if (diffResult) URL.revokeObjectURL(diffResult.src); }, [diffResult]);
+
+  async function loadDifference(mode: 'candidate' | 'final') {
+    if (!activePixelResult || !sourceUrl || !result || !finalMask || diffBusy) return;
+    const id = ++diffRequest.current;
+    const finalSrc = activePixelResult.src;
+    setDiffBusy(true);
+    setDiffMessage('');
+    try {
+      const responses = await Promise.all([fetch(sourceUrl), fetch(result.src), fetch(finalSrc)]);
+      if (responses.some(r => !r.ok)) throw new Error('Не удалось прочитать изображения');
+      const [original, candidate, final] = await Promise.all(responses.map(r => r.blob()));
+      const mask = await new Promise<Blob>((resolve, reject) => finalMask.toBlob(b => b ? resolve(b) : reject(new Error('Ошибка PNG-маски')), 'image/png'));
+      const form = new FormData();
+      form.append('original', original, sourceName);
+      form.append('candidate', candidate, result.name);
+      form.append('final', final, 'final.png');
+      form.append('mask', mask, 'mask.png');
+      form.append('mode', mode);
+      const response = await fetch(API_BASE + '/api/difference-map/preview', {method: 'POST', body: form});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const raw = response.headers.get('X-Difference-Report');
+      if (!raw) throw new Error('Отсутствует отчёт QC');
+      const report = JSON.parse(raw);
+      const keys = ['allowed_pixels', 'protected_pixels', 'candidate_protected_changes', 'restored_pixels', 'final_changed_pixels', 'protection_violations', 'allowed_candidate_mismatches'];
+      if (report.mode !== mode || !['PASS','FAIL'].includes(report.qc) || report.width !== finalMask.width || report.height !== finalMask.height || keys.some(k => !Number.isSafeInteger(report[k]) || report[k] < 0) || !report.map_counts || ['allowed_changed','restored','violation','unchanged'].some(k => !Number.isSafeInteger(report.map_counts[k]) || report.map_counts[k] < 0) || Object.values(report.map_counts).reduce<number>((sum, n) => sum + Number(n), 0) !== finalMask.width * finalMask.height) throw new Error('Некорректный отчёт QC');
+      const blob = await response.blob();
+      if (blob.type !== 'image/png') throw new Error('Ожидался PNG');
+      if (id !== diffRequest.current) return;
+      setDiffResult({src: URL.createObjectURL(blob), finalSrc, report});
+      setShowDiff(true);
+    } catch (err) {
+      if (id === diffRequest.current) setDiffMessage('Ошибка DIFFERENCE MAP: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      if (id === diffRequest.current) setDiffBusy(false);
+    }
+  }
+
+  function downloadDifferenceReport() {
+    if (!activeDiff) return;
+    const blob = new Blob([JSON.stringify({original_name: sourceName, candidate_name: result?.name, ...activeDiff.report}, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = sourceName.replace(/\.[^.]+$/, '') + '_difference_' + activeDiff.report.mode + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   async function applyPixelLock() {
     if (!sourceUrl || !result || !finalMask || !dimensionsMatch || pixelBusy || !maskQC || maskQC.invalid || maskQC.leaks) return;
@@ -855,9 +918,25 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             {pixelMessage && <span role="status">{pixelMessage}</span>}
             {activePixelResult && <>
               <span>Восстановлено защищённых пикселей: {activePixelResult.restored} · изменено итоговых: {activePixelResult.changed} · нарушения защиты: {activePixelResult.violations}</span>
-              <button type="button" className={!compareFinal ? 'active' : ''} onClick={() => setCompareFinal(false)}>AI RESULT / кандидат</button>
-              <button type="button" className={compareFinal ? 'active' : ''} onClick={() => setCompareFinal(true)}>FINAL / PIXEL LOCK</button>
-              <button type="button" onClick={() => {
+              <button type="button" className={!compareFinal ? 'active' : ''} onClick={() => {setShowDiff(false); setCompareFinal(false);}}>AI RESULT / кандидат</button>
+              <button type="button" className={compareFinal ? 'active' : ''} onClick={() => {setShowDiff(false); setCompareFinal(true);}}>FINAL / PIXEL LOCK</button>
+              <button type="button" disabled={diffBusy} onClick={() => loadDifference('candidate')}>DIFFERENCE MAP / кандидат</button>
+              <button type="button" disabled={diffBusy} onClick={() => loadDifference('final')}>DIFFERENCE MAP / FINAL</button>
+              {diffBusy && <span role="status">Расчёт карты изменений…</span>}
+              {diffMessage && <span role="alert">{diffMessage}</span>}
+              {activeDiff && <>
+                <span>DIFFERENCE QC итогового файла: {activeDiff.report.qc} · нарушения защиты: {activeDiff.report.protection_violations} · несовпадения с кандидатом в разрешённой зоне: {activeDiff.report.allowed_candidate_mismatches}</span>
+                <span>Кандидат изменил защищённых: {activeDiff.report.candidate_protected_changes} · восстановлено: {activeDiff.report.restored_pixels} · итоговых изменений: {activeDiff.report.final_changed_pixels}</span>
+                <button type="button" onClick={() => setShowDiff(true)}>Показать карту</button>
+                <button type="button" onClick={downloadDifferenceReport}><Download size={15}/> Скачать QC JSON</button>
+                <button type="button" onClick={() => {
+                  const a = document.createElement('a');
+                  a.href = activeDiff.src;
+                  a.download = sourceName.replace(/\.[^.]+$/, '') + '_difference_' + activeDiff.report.mode + '.png';
+                  a.click();
+                }}><Download size={15}/> Скачать карту PNG</button>
+              </>}
+              <button type="button" disabled={activeDiff?.report.qc === 'FAIL'} onClick={() => {
                 const a = document.createElement('a');
                 a.href = activePixelResult.src;
                 a.download = sourceName.replace(/\.[^.]+$/, '') + '_pixel_lock.png';
@@ -884,7 +963,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             aspectRatio: `${source!.naturalWidth} / ${source!.naturalHeight}`,
             height: 'auto', minHeight: 0,
           } : undefined}>
-            {canCompare ? (
+            {showDiff && activeDiff ? (
+              <img src={activeDiff.src} alt="DIFFERENCE MAP" style={{width:'100%', height:'100%', objectFit:'contain', imageRendering:'pixelated', display:'block'}}/>
+            ) : canCompare ? (
               <ReactCompareSlider
                 itemOne={<ReactCompareSliderImage src={sourceUrl!} alt="Оригинал" style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
                 itemTwo={<ReactCompareSliderImage src={compareFinal && activePixelResult ? activePixelResult.src : result!.src} alt={compareFinal && activePixelResult ? "FINAL" : "Результат"} style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
@@ -893,7 +974,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
               />
             ) : <div className="visual-no-image"><ImagePlus size={28}/> {source && resultImage && !dimensionsMatch ? 'Изображения имеют разные размеры' : 'Выберите оригинал и результат для сравнения'}</div>}
           </div>
-          <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — {compareFinal && activePixelResult ? "FINAL / PIXEL LOCK" : "кандидат"}</span></div>
+          {showDiff && activeDiff ? <div className="visual-stage-meta" style={{flexWrap:'wrap', gap:8}}>
+            {([['#258d56','Разрешённые изменения','allowed_changed'], ['#505359','Неизменённые','unchanged'], ['#e5a323','Восстановленные','restored'], ['#e53935',activeDiff.report.mode === 'candidate' ? 'Изменения кандидата в защищённой зоне' : 'Нарушения защиты','violation']] as const).map(([color,label,key]) => <span key={key}><span style={{display:'inline-block',width:12,height:12,background:color,marginRight:5}}/>{label}: {activeDiff.report.map_counts[key]}</span>)}
+          </div> : <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — {compareFinal && activePixelResult ? "FINAL / PIXEL LOCK" : "кандидат"}</span></div>}
           <p className="visual-hint">Режим «Вписать целиком» сохраняет всё изображение в окне, «Заполнить область» может обрезать края. Перемещайте разделитель для сравнения. Это только визуальная проверка; пиксельный QC и разрешение на публикацию выполняются отдельно.</p>
         </section>
       </div>
