@@ -149,6 +149,11 @@ type Props = { initialSourceUrl?: string | null; initialSourceName?: string | nu
 export default function ImageVisualTools({ initialSourceUrl, initialSourceName }: Props) {
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
+  const [pixelResult, setPixelResult] = useState<{ src: string; mask: HTMLCanvasElement; original: string; candidate: string; restored: number; changed: number; violations: number } | null>(null);
+  const [pixelBusy, setPixelBusy] = useState(false);
+  const [pixelMessage, setPixelMessage] = useState('');
+  const [compareFinal, setCompareFinal] = useState(false);
+  const pixelRequest = useRef(0);
   const [tool, setTool] = useState<Tool>('allow');
   const [brushSize, setBrushSize] = useState(30);
   const [zoom, setZoom] = useState(1);
@@ -242,6 +247,60 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     return { percent: 100 * count / (finalMask.width * finalMask.height), invalid, leaks };
   }, [finalMask, locked]);
   const editablePercent = maskQC?.percent ?? 0;
+  const activePixelResult = pixelResult && pixelResult.mask === finalMask &&
+    pixelResult.original === sourceUrl && pixelResult.candidate === result?.src ? pixelResult : null;
+  useEffect(() => {
+    pixelRequest.current++;
+    setPixelBusy(false);
+    setPixelMessage('');
+    setPixelResult(null);
+    setCompareFinal(false);
+    return () => { pixelRequest.current++; };
+  }, [sourceUrl, result?.src, finalMask]);
+  useEffect(() => () => { if (pixelResult) URL.revokeObjectURL(pixelResult.src); }, [pixelResult]);
+
+  async function applyPixelLock() {
+    if (!sourceUrl || !result || !finalMask || !dimensionsMatch || pixelBusy || !maskQC || maskQC.invalid || maskQC.leaks) return;
+    const id = ++pixelRequest.current;
+    setPixelBusy(true);
+    setPixelResult(null);
+    setCompareFinal(false);
+    setPixelMessage('Локальное восстановление защищённых пикселей…');
+    try {
+      const [originalResponse, candidateResponse] = await Promise.all([fetch(sourceUrl), fetch(result.src)]);
+      if (!originalResponse.ok || !candidateResponse.ok) throw new Error('Не удалось прочитать изображения');
+      const maskBlob = await new Promise<Blob>((resolve, reject) => finalMask.toBlob(b => b ? resolve(b) : reject(new Error('Не удалось создать PNG-маску')), 'image/png'));
+      const form = new FormData();
+      form.append('original', await originalResponse.blob(), sourceName);
+      form.append('candidate', await candidateResponse.blob(), result.name);
+      form.append('mask', maskBlob, 'mask.png');
+      const response = await fetch(API_BASE + '/api/pixel-lock/preview', { method: 'POST', body: form });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(typeof data?.detail === 'string' ? data.detail : 'HTTP ' + response.status);
+      }
+      const metric = (key: string) => {
+        const raw = response.headers.get(key);
+        if (raw === null || !/^\d+$/.test(raw)) throw new Error('Отсутствуют корректные показатели QC');
+        return Number(raw);
+      };
+      const restored = metric('X-Pixel-Lock-Protected-Changes');
+      const changed = metric('X-Pixel-Lock-Result-Changes');
+      const violations = metric('X-Pixel-Lock-Violations');
+      if (response.headers.get('X-Pixel-Lock-QC') !== 'PASS' || violations !== 0) throw new Error('PIXEL LOCK QC не пройден');
+      const blob = await response.blob();
+      if (blob.type !== 'image/png') throw new Error('Ожидался PNG');
+      if (id !== pixelRequest.current) return;
+      setPixelResult({ src: URL.createObjectURL(blob), mask: finalMask, original: sourceUrl, candidate: result.src, restored, changed, violations });
+      setCompareFinal(true);
+      setPixelMessage('PIXEL LOCK QC: PASS. Результат готов к проверке.');
+    } catch (err) {
+      if (id === pixelRequest.current) setPixelMessage('Ошибка PIXEL LOCK: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      if (id === pixelRequest.current) setPixelBusy(false);
+    }
+  }
+
 
   async function refreshJobs() {
     try {
@@ -790,6 +849,22 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             <label>Загрузить результат<input type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadResult}/></label>
             <span>{result?.name || 'Результат ещё не выбран'}</span>
           </div>
+          <div className="visual-polygon-controls">
+            <button type="button" onClick={applyPixelLock} disabled={!canCompare || !finalMask || !maskQC || !!maskQC.invalid || !!maskQC.leaks || pixelBusy || !!objectPending || objectBusy || !!pendingColorSelection || !!draft || !!draftStroke || polygonPoints.length > 0}><ShieldCheck size={15}/> {pixelBusy ? 'Обработка…' : 'Применить PIXEL LOCK'}</button>
+            <span>Локальный предпросмотр: оригинал, загруженный результат и текущая маска. Без AI API и записи в задание.</span>
+            {pixelMessage && <span role="status">{pixelMessage}</span>}
+            {activePixelResult && <>
+              <span>Восстановлено защищённых пикселей: {activePixelResult.restored} · изменено итоговых: {activePixelResult.changed} · нарушения защиты: {activePixelResult.violations}</span>
+              <button type="button" className={!compareFinal ? 'active' : ''} onClick={() => setCompareFinal(false)}>AI RESULT / кандидат</button>
+              <button type="button" className={compareFinal ? 'active' : ''} onClick={() => setCompareFinal(true)}>FINAL / PIXEL LOCK</button>
+              <button type="button" onClick={() => {
+                const a = document.createElement('a');
+                a.href = activePixelResult.src;
+                a.download = sourceName.replace(/\.[^.]+$/, '') + '_pixel_lock.png';
+                a.click();
+              }}><Download size={15}/> Скачать FINAL PNG</button>
+            </>}
+          </div>
           <div className="visual-toolbar visual-compare-modes" role="group" aria-label="Масштаб изображения при сравнении">
             <button type="button" className={compareFit === 'contain' ? 'active' : ''} onClick={() => setCompareFit('contain')}>Вписать целиком</button>
             <button type="button" className={compareFit === 'cover' ? 'active' : ''} onClick={() => setCompareFit('cover')}>Заполнить область</button>
@@ -812,13 +887,13 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
             {canCompare ? (
               <ReactCompareSlider
                 itemOne={<ReactCompareSliderImage src={sourceUrl!} alt="Оригинал" style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
-                itemTwo={<ReactCompareSliderImage src={result!.src} alt="Результат" style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
+                itemTwo={<ReactCompareSliderImage src={compareFinal && activePixelResult ? activePixelResult.src : result!.src} alt={compareFinal && activePixelResult ? "FINAL" : "Результат"} style={{ objectFit: compareFit, objectPosition: 'center center', width: '100%', height: '100%' }} />}
                 defaultPosition={50}
                 style={{ width: '100%', height: '100%', aspectRatio: 'inherit' }}
               />
             ) : <div className="visual-no-image"><ImagePlus size={28}/> {source && resultImage && !dimensionsMatch ? 'Изображения имеют разные размеры' : 'Выберите оригинал и результат для сравнения'}</div>}
           </div>
-          <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — результат</span></div>
+          <div className="visual-stage-meta"><span>Слева — оригинал</span><span>Справа — {compareFinal && activePixelResult ? "FINAL / PIXEL LOCK" : "кандидат"}</span></div>
           <p className="visual-hint">Режим «Вписать целиком» сохраняет всё изображение в окне, «Заполнить область» может обрезать края. Перемещайте разделитель для сравнения. Это только визуальная проверка; пиксельный QC и разрешение на публикацию выполняются отдельно.</p>
         </section>
       </div>
