@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
 
 from .segmentation import segment_object
+from .pixel_lock import pixel_lock
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
@@ -503,6 +504,48 @@ async def preview_object_segmentation(
     return Response(
         content=png, media_type="image/png",
         headers={"Cache-Control": "no-store", "X-Segmentation-Status": "proposal-only"},
+    )
+
+
+@app.post("/api/pixel-lock/preview")
+async def preview_pixel_lock(
+    original: UploadFile = File(...),
+    candidate: UploadFile = File(...),
+    mask: UploadFile = File(...),
+):
+    """Apply a binary mask to an edit candidate in memory; never persists or calls a provider."""
+    allowed_image_types = {"image/jpeg", "image/png", "image/webp", "image/tiff"}
+    if original.content_type not in allowed_image_types or candidate.content_type not in allowed_image_types:
+        raise HTTPException(415, "Original and candidate must be JPEG, PNG, WebP or TIFF")
+    if mask.content_type != "image/png":
+        raise HTTPException(415, "Mask must be PNG")
+
+    payloads = []
+    for label, upload in (("original", original), ("candidate", candidate), ("mask", mask)):
+        payload = await upload.read(MAX_FILE_BYTES + 1)
+        if not payload or len(payload) > MAX_FILE_BYTES:
+            raise HTTPException(413, f"{label} is empty or exceeds 25 MB")
+        payloads.append(payload)
+    try:
+        result, qc = pixel_lock(payloads[0], payloads[1], payloads[2])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(500, "Pixel lock invariant failed") from exc
+
+    return Response(
+        content=result,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Pixel-Lock-Mode": "preview-only",
+            "X-Pixel-Lock-QC": qc["qc"],
+            "X-Pixel-Lock-Protected-Changes": str(qc["candidate_protected_changes"]),
+            "X-Pixel-Lock-Result-Changes": str(qc["result_changed_pixels"]),
+            "X-Pixel-Lock-Violations": str(qc["protection_violations"]),
+            "X-Pixel-Lock-Allowed-Pixels": str(qc["allowed_pixels"]),
+            "X-Pixel-Lock-Protected-Pixels": str(qc["protected_pixels"]),
+        },
     )
 
 
