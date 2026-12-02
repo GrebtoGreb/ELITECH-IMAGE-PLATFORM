@@ -33,9 +33,9 @@ class PixelLockApiTests(unittest.TestCase):
     def call_endpoint(self, original=None, candidate=None, mask=None, original_type="image/png",
                       candidate_type="image/png", mask_type="image/png"):
         return asyncio.run(main.preview_pixel_lock(
-            upload("original.png", original or self.original, original_type),
-            upload("candidate.png", candidate or self.candidate, candidate_type),
-            upload("mask.png", mask or self.mask_one_pixel, mask_type),
+            upload("original.png", self.original if original is None else original, original_type),
+            upload("candidate.png", self.candidate if candidate is None else candidate, candidate_type),
+            upload("mask.png", self.mask_one_pixel if mask is None else mask, mask_type),
         ))
 
     def test_preview_returns_png_and_pixel_lock_qc_headers(self):
