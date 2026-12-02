@@ -20,6 +20,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .segmentation import segment_object
 from .pixel_lock import pixel_lock
+from .difference_map import difference_map
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
@@ -43,7 +44,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Pixel-Lock-Mode", "X-Pixel-Lock-QC", "X-Pixel-Lock-Protected-Changes",
                     "X-Pixel-Lock-Result-Changes", "X-Pixel-Lock-Violations",
-                    "X-Pixel-Lock-Allowed-Pixels", "X-Pixel-Lock-Protected-Pixels"],
+                    "X-Pixel-Lock-Allowed-Pixels", "X-Pixel-Lock-Protected-Pixels", "X-Difference-Report"],
 )
 
 
@@ -508,6 +509,37 @@ async def preview_object_segmentation(
         content=png, media_type="image/png",
         headers={"Cache-Control": "no-store", "X-Segmentation-Status": "proposal-only"},
     )
+
+
+@app.post("/api/difference-map/preview")
+async def preview_difference_map(
+    original: UploadFile = File(...),
+    candidate: UploadFile = File(...),
+    final: UploadFile = File(...),
+    mask: UploadFile = File(...),
+    mode: str = Form("final"),
+):
+    """Audit the supplied final PNG without persisting or publishing anything."""
+    if any(u.content_type not in ALLOWED_IMAGE_TYPES for u in (original, candidate)):
+        raise HTTPException(415, "Unsupported input image type")
+    if final.content_type != "image/png" or mask.content_type != "image/png":
+        raise HTTPException(415, "Final and mask must be PNG")
+    payloads = []
+    for label, upload in (("original", original), ("candidate", candidate), ("final", final), ("mask", mask)):
+        payload = await upload.read(MAX_FILE_BYTES + 1)
+        if not payload or len(payload) > MAX_FILE_BYTES:
+            raise HTTPException(413, f"{label} is empty or exceeds 25 MB")
+        payloads.append(payload)
+    if not payloads[2].startswith(bytes.fromhex("89504e470d0a1a0a")):
+        raise HTTPException(422, "Invalid final PNG signature")
+    try:
+        png, report = difference_map(*payloads, mode=mode)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(content=png, media_type="image/png", headers={
+        "Cache-Control": "no-store",
+        "X-Difference-Report": json.dumps(report, separators=(",", ":")),
+    })
 
 
 @app.post("/api/pixel-lock/preview")
