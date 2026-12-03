@@ -79,7 +79,9 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
   return {canvas,meta};
 }
 
-export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement): HTMLCanvasElement {
+type FooterReplacement = { clean: HTMLImageElement; mask: HTMLImageElement };
+
+export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
   target.width=image.naturalWidth;target.height=image.naturalHeight;
   const ctx=target.getContext('2d');
@@ -87,6 +89,44 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement):
   ctx.drawImage(image,0,0);
   const h=Math.round(target.width*FOOTER_HEIGHT/FOOTER_WIDTH);
   if(h>target.height) throw new Error('Футер больше исходного изображения');
+  if (replacement) {
+    const { width, height } = target;
+    const { clean, mask } = replacement;
+    if ([clean, mask].some(input => input.naturalWidth !== width || input.naturalHeight !== height)) {
+      throw new Error('Размеры очищенной карточки и маски должны совпадать с исходником');
+    }
+
+    const scratch = document.createElement('canvas');
+    scratch.width = width;
+    scratch.height = height;
+    const reader = scratch.getContext('2d', { willReadFrequently: true });
+    if (!reader) throw new Error('Canvas2D недоступен');
+
+    reader.drawImage(mask, 0, 0);
+    const allowed = reader.getImageData(0, 0, width, height).data;
+    reader.clearRect(0, 0, width, height);
+    reader.drawImage(footer, 0, 0, width, h);
+    const overlay = reader.getImageData(0, 0, width, h).data;
+    const overlayStart = (height - h) * width * 4;
+    for (let i = 0; i < allowed.length; i += 4) {
+      const shade = allowed[i];
+      if ((shade !== 0 && shade !== 255) || allowed[i + 1] !== shade || allowed[i + 2] !== shade || allowed[i + 3] !== 255) {
+        throw new Error('Загрузите непрозрачную чёрно-белую PNG-маску из «Маски / До–После»');
+      }
+      if (shade === 0 && i >= overlayStart && overlay[i - overlayStart + 3] > 0) {
+        throw new Error('Новый футер пересекает защищённую область. Проверьте маску и положение текста');
+      }
+    }
+
+    reader.clearRect(0, 0, width, height);
+    reader.drawImage(clean, 0, 0);
+    const candidate = reader.getImageData(0, 0, width, height).data;
+    const original = ctx.getImageData(0, 0, width, height);
+    for (let i = 0; i < allowed.length; i += 4) {
+      if (allowed[i] === 255) original.data.set(candidate.subarray(i, i + 4), i);
+    }
+    ctx.putImageData(original, 0, 0);
+  }
   ctx.drawImage(footer,0,target.height-h,target.width,h);
   return target;
 }

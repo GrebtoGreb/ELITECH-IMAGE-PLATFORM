@@ -7,14 +7,28 @@ const assetRoot = '/footer-assets/';
 const load = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
   const img = new Image();
   img.onload = () => resolve(img);
-  img.onerror = () => reject(new Error('Не загружен графический эталон: ' + url));
+  img.onerror = () => reject(new Error(url.startsWith(assetRoot)
+    ? 'Установите эталоны в frontend/public/footer-assets/'
+    : 'Не удалось прочитать изображение'));
   img.src = url;
 });
+
+async function loadFile(file: File) {
+  const url = URL.createObjectURL(file);
+  try {
+    return await load(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 export default function FooterStudio({initialSourceUrl,initialSourceName}: Props) {
   const [kind, setKind] = useState<FooterKind>('FOOTER_02');
   const [seed, setSeed] = useState(() => Math.floor(Math.random()*4294967295));
   const [localFile,setLocalFile] = useState<{url:string;name:string}|null>(null);
+  const [replace, setReplace] = useState(false);
+  const [clean, setClean] = useState<File | null>(null);
+  const [mask, setMask] = useState<File | null>(null);
   const [error,setError] = useState('');
   const [ready,setReady] = useState(false);
   const [info,setInfo] = useState('');
@@ -28,6 +42,8 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
     const file=event.target.files?.[0];
     if(!file) return;
     if(!file.type.startsWith('image/')) {setError('Нужно изображение JPG, PNG или WebP');return;}
+    setClean(null);
+    setMask(null);
     setLocalFile({url:URL.createObjectURL(file),name:file.name});
     event.target.value='';
   }
@@ -40,25 +56,32 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
     let cancelled=false;
     setReady(false);
     setError('');
+    resultCanvas.current = null;
+    const display = displayCanvas.current;
+    display?.getContext('2d')?.clearRect(0, 0, display.width, display.height);
+    if (replace && (!src || !clean || !mask)) return;
     (async () => {
-      const [base,badge,original] = await Promise.all([
+      const [base, badge, original, cleanedCard, allowedMask] = await Promise.all([
         load(assetRoot+'footer-base.png'), load(assetRoot+'footer-badge.png'),
         src ? load(src) : Promise.resolve(null),
+        replace && clean ? loadFile(clean) : null,
+        replace && mask ? loadFile(mask) : null,
       ]);
       if(cancelled)return;
       const {canvas,meta}=makeFooter(base,badge,kind,seed);
-      const output=original?composeCard(original,canvas):canvas;
+      const replacement = cleanedCard && allowedMask ? { clean: cleanedCard, mask: allowedMask } : undefined;
+      const output = original ? composeCard(original, canvas, replacement) : canvas;
       if(cancelled)return;
       resultCanvas.current=output;
       const dest=displayCanvas.current;
       if(!dest)return;
       dest.width=output.width;dest.height=output.height;
       dest.getContext('2d')?.drawImage(output,0,0);
-      setInfo(kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
+      setInfo((replace ? 'Маска проверена · ' : '') + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
       setReady(true);
     })().catch(err=>{if(!cancelled){resultCanvas.current=null;setError(err instanceof Error?err.message:String(err));}});
     return () => {cancelled=true;};
-  },[kind,seed,src]);
+  },[kind, seed, src, replace, clean, mask]);
   function download() {
     if(!ready||!resultCanvas.current)return;
     const canvas=resultCanvas.current;
@@ -86,15 +109,32 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
         <button type="button" className={kind==='FOOTER_02'?'active':''} onClick={()=>selectFooter('FOOTER_02')} aria-pressed={kind==='FOOTER_02'}>FOOTER_02 · без знака</button>
       </div>
       <label style={{display:'block',marginBottom:14}}>
-        <strong>Исходная карточка (необязательно)</strong>
+        <strong>{replace ? 'Исходная карточка' : 'Исходная карточка (необязательно)'}</strong>
         <input style={{display:'block',marginTop:8}} type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseFile}/>
       </label>
-      <p style={{fontSize:13,opacity:.8}}>Без карточки показывается сам футер. При загрузке изображения футер накладывается по нижнему краю без изменения размеров карточки. Исходный файл не перезаписывается.</p>
+      <label style={{display:'block',marginBottom:14}}>
+        <input type="checkbox" checked={replace} onChange={event => {
+          setReplace(event.target.checked);
+          setClean(null);
+          setMask(null);
+        }} /> Заменить старый футер
+      </label>
+      {replace ? <>
+        <label style={{display:'block',marginBottom:14}}>
+          Очищенная карточка без старой плашки и знака
+          <input key={src} style={{display:'block'}} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setClean(event.target.files?.[0] ?? null)} />
+        </label>
+        <label style={{display:'block',marginBottom:14}}>
+          PNG-маска из «Маски / До–После»
+          <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setMask(event.target.files?.[0] ?? null)} />
+        </label>
+        <p style={{fontSize:13,opacity:.8}}>Белым выделите старую плашку, старый знак и область под новым футером. Текст и товар оставьте на чёрном фоне маски.</p>
+      </> : <p style={{fontSize:13,opacity:.8}}>Без карточки показывается сам футер. Для наложения загрузите карточку со свободным нижним краем.</p>}
       <div style={{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',margin:'12px 0'}}>
         <button type="button" disabled={!ready} onClick={download}><Download size={15}/> Скачать PNG</button>
         <span style={{fontSize:13}}><ShieldCheck size={15} style={{verticalAlign:'middle',marginRight:5}}/>Проверка неизменности логотипа и альфа-канала</span>
       </div>
-      {error && <div role="alert" style={{color:'#ff7070',marginBottom:12}}>{error}. Установите эталоны в frontend/public/footer-assets/.</div>}
+      {error && <div role="alert" style={{color:'#ff7070',marginBottom:12}}>{error}</div>}
       {ready && <div role="status" style={{fontSize:13,opacity:.8,marginBottom:10}}>{info}</div>}
       <canvas ref={displayCanvas} style={{display:'block',width:'100%',height:'auto',maxHeight:'75vh',objectFit:'contain',background:'#fafafa',borderRadius:8}}/>
     </div>
