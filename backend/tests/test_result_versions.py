@@ -43,6 +43,11 @@ class ResultVersionsTests(unittest.TestCase):
             files["mask"] = ("mask.png", mask, "image/png")
         return self.client.post(self.url, files=files)
 
+    def approve(self, version_id, revision=None):
+        if revision is None:
+            revision = self.client.get(self.job).json()["revision"]
+        return self.client.put(self.job + "/approval", json={"version_id": version_id, "revision": revision})
+
     def test_roundtrip_and_retry_do_not_overwrite_prior_version_or_source(self):
         mask = png(changed=((2, 3), (255, 255, 255)))
         first = png(color=(20, 40, 60), changed=((2, 3), (90, 90, 90)))
@@ -87,3 +92,59 @@ class ResultVersionsTests(unittest.TestCase):
         self.assertEqual(self.client.post(self.job + "/archive").status_code, 200)
         self.assertEqual(self.save(self.original).status_code, 409)
         self.assertEqual(self.client.get(self.url + "/fake/result.png").status_code, 404)
+
+    def test_approval_names_exact_png_and_survives_saving_a_new_version(self):
+        mask = png(changed=((2, 3), (255, 255, 255)))
+        first = self.save(png(color=(20, 40, 60), changed=((2, 3), (90, 90, 90))), mask).json()
+        initial = self.approve(first["version_id"])
+        self.assertEqual(initial.status_code, 200)
+        approved = initial.json()
+        self.assertEqual(approved["approval"]["version_id"], first["version_id"])
+        self.assertEqual(approved["approval"]["result_sha256"], first["result"]["sha256"])
+        self.assertFalse(approved["execution"]["publication_eligible"])
+        self.assertEqual(self.approve(first["version_id"]).json(), approved)
+        second = self.save(png(color=(20, 40, 60), changed=((2, 3), (140, 140, 140))), mask).json()
+        self.assertEqual(self.client.get(self.job).json()["approval"], approved["approval"])
+        self.assertEqual(self.approve(second["version_id"], revision=1).status_code, 409)
+        self.assertEqual(self.approve(second["version_id"]).json()["approval"]["version_id"], second["version_id"])
+        duplicate = self.client.post(self.job + "/duplicate").json()
+        self.assertNotIn("approval", duplicate)
+        self.assertNotIn("approval", self.approve(None).json())
+        events = [json.loads(line) for line in (self.folder / "audit_log.jsonl").read_text().splitlines()]
+        decisions = [event for event in events if event["action"].startswith("RESULT_")]
+        self.assertEqual([event["action"] for event in decisions],
+                         ["RESULT_VERSION_APPROVED", "RESULT_VERSION_APPROVED", "RESULT_APPROVAL_REVOKED"])
+        self.assertEqual(decisions[1]["changes"]["approval"]["before"], approved["approval"])
+
+    def test_approval_rejects_unverified_incompatible_or_altered_assets(self):
+        result = png(color=(20, 40, 60), changed=((2, 3), (90, 90, 90)))
+        unverified = self.save(result).json()
+        failed = self.save(result, png()).json()
+        for version in (unverified, failed):
+            self.assertEqual(self.approve(version["version_id"]).status_code, 409)
+
+        allowed = png(changed=((2, 3), (255, 255, 255)))
+        passed = self.save(result, allowed).json()
+        self.assertEqual(self.approve(passed["version_id"]).status_code, 200)
+        changed_mask = self.client.post(self.job + "/mask", files={"file": ("mask.png", png(), "image/png")})
+        self.assertEqual(changed_mask.status_code, 200)
+        self.assertNotIn("approval", self.client.get(self.job).json())
+        self.assertIn("текущей маске", self.approve(passed["version_id"]).json()["detail"])
+
+        new_version = self.save(self.original).json()
+        (self.folder / "versions" / new_version["version_id"] / "result.png").write_bytes(result)
+        self.assertIn("контрольными суммами", self.approve(new_version["version_id"]).json()["detail"])
+
+    def test_approval_is_cleared_on_edit_and_archived_approval_is_read_only(self):
+        passed = self.save(self.original, png()).json()
+        version_id = passed["version_id"]
+        approved = self.approve(version_id).json()["approval"]
+        archived = self.client.post(self.job + "/archive").json()
+        self.assertEqual(archived["approval"], approved)
+        self.assertEqual(self.approve(None).status_code, 409)
+        self.client.post(self.job + "/restore")
+        edited = self.client.patch(self.job, json={"prompt_original": "Новый промпт"}).json()
+        self.assertNotIn("approval", edited)
+        stale = self.approve(version_id)
+        self.assertEqual(stale.status_code, 409)
+        self.assertIn("Параметры задания изменились", stale.json()["detail"])

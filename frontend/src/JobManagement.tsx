@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import JobResultVersions from './JobResultVersions';
 import JobMagnific from './JobMagnific';
+import type { ResultApproval } from './resultVersions';
 import {
   Archive,
   ArchiveRestore,
@@ -52,6 +53,7 @@ type JobManifest = {
   prompt_original: string;
   prompt_prepared: string | null;
   template: string | null;
+  approval?: ResultApproval;
   execution: ExecutionState;
 };
 
@@ -509,11 +511,14 @@ export default function JobManagement() {
                       .then(updated => setDetail(current => current?.job_id === updated.job_id ? updated : current))
                       .catch(err => setError(err.message));
                   }}/>}
-                  <JobResultVersions key={detail.job_id + ':' + detail.revision} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)} archived={detail.archived}/>
+                  <JobResultVersions key={detail.job_id} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)}
+                    revision={detail.revision ?? 1} archived={detail.archived} processing={detail.status === 'PROCESSING'}
+                    approval={detail.approval} onApprovalUpdated={state => setDetail(current =>
+                      current?.job_id === detail.job_id ? { ...current, revision: state.revision, approval: state.approval } : current)}/>
                   <div className="jm-execution">
                     <div><b>Вызов AI-провайдера</b><span>{detail.execution.provider_called ? 'Выполнен' : 'Не выполнялся'}</span></div>
                     <div><b>Проверка QC</b><span>{detail.execution.qc_passed ? 'Пройдена' : 'Не выполнялась'}</span></div>
-                    <div><b>Согласование человеком</b><span>{detail.execution.human_approval_required ? 'Обязательно' : 'Не требуется'}</span></div>
+                    <div><b>Согласование человеком</b><span>{detail.approval ? 'Принята версия ' + detail.approval.version_id.slice(2, 10) : detail.execution.human_approval_required ? 'Обязательно' : 'Не требуется'}</span></div>
                     <div><b>Публикация</b><span>{detail.execution.publication_eligible ? 'Разрешена' : 'Заблокирована'}</span></div>
                   </div>
                   <div className="jm-notice">

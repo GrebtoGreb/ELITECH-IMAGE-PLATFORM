@@ -47,6 +47,12 @@ Each saved PNG has its own immutable folder under `versions/` in the job directo
 
 In **История заданий → Версии результата**, users can save a PNG, select a previous result, compare it to the original, and download the stored file. **Сохранить FINAL как версию** is available in **Маски / До–После** for a selected job once its final result passes DIFFERENCE QC. An archived job keeps its existing versions available for review. Saving a version leaves execution, approval and publication states unchanged.
 
+## Manual approval
+
+In **Версии результата**, select the checked PNG and click **Принять эту версию**. Approval records the version ID, its PNG SHA-256, and the approval time in the job manifest and audit log. A newer saved version leaves the selected approval in place. The reviewer can replace it by explicitly approving another QC-passed version, or remove it with **Отозвать приёмку**.
+
+`PUT /api/jobs/{job_id}/approval` accepts `version_id` and the current job `revision`. A null `version_id` revokes approval. Acceptance requires a saved QC pass, matching file checksums and job parameters, and compliance with the current job mask if one exists. Editing the brief or changing the saved job mask clears approval. Duplicates start without approval. Publication stays blocked in this workflow.
+
 ## Magnific pilot
 
 On macOS, save the API key in the login keychain. Type the key at the command's password prompt.

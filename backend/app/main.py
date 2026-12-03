@@ -23,7 +23,7 @@ from PIL import Image, UnidentifiedImageError
 from .segmentation import segment_object
 from .pixel_lock import _decode, pixel_lock
 from .difference_map import difference_map
-from .result_versions import job_asset, list_versions, save_version, sha256, version_asset
+from .result_versions import job_asset, list_versions, read_version, save_version, sha256, version_asset
 from . import magnific
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
@@ -363,6 +363,7 @@ def update_job(job_id: str, payload: dict):
         if not changes:
             return manifest
 
+        clear_result_approval(manifest, changes)
         return commit_manifest_change(
             folder,
             manifest_path,
@@ -397,6 +398,7 @@ def duplicate_job(job_id: str):
 
             manifest = copy.deepcopy(source_manifest)
             manifest.pop("magnific", None)
+            manifest.pop("approval", None)
             created_at = now_iso()
             manifest.update(
                 {
@@ -651,9 +653,12 @@ async def save_job_mask(job_id: str, file: UploadFile = File(...)):
                 "sha256": hashlib.sha256(payload).hexdigest(),
             }
             manifest["mask"] = new_mask
-            commit_manifest_change(folder, manifest_path, manifest, "MASK_SAVED", {
+            changes = {
                 "mask": {"before": old_mask, "after": new_mask},
-            })
+            }
+            if not old_mask or old_mask.get("sha256") != new_mask["sha256"]:
+                clear_result_approval(manifest, changes)
+            commit_manifest_change(folder, manifest_path, manifest, "MASK_SAVED", changes)
             return {"job_id": job_id, "revision": manifest["revision"], "mask": new_mask}
         except Exception:
             if temporary.exists():
@@ -788,6 +793,87 @@ def check_magnific(job_id: str):
 def get_result_versions(job_id: str):
     folder, _, _ = load_job(job_id)
     return {"items": list_versions(folder)}
+
+
+def clear_result_approval(manifest: dict, changes: dict) -> None:
+    previous = manifest.pop("approval", None)
+    if previous is not None:
+        changes["approval"] = {"before": previous, "after": None}
+
+
+def check_version_for_approval(folder: Path, manifest: dict, version_id: str) -> dict:
+    try:
+        record = read_version(version_asset(folder, version_id, "version.json").parent)
+        result = version_asset(folder, version_id, "result.png").read_bytes()
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Версия результата не найдена") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "Не удалось прочитать файлы версии") from exc
+
+    if record.get("job_id") != manifest["job_id"] or record.get("version_id") != version_id:
+        raise HTTPException(409, "Версия не соответствует заданию")
+    qc = record.get("qc") or {}
+    if qc.get("qc") != "PASS" or qc.get("protection_violations") != 0:
+        raise HTTPException(409, "Для приёмки версия должна пройти QC по маске")
+    snapshot_fields = ("references", "operations", "protected_elements", "provider", "prompt_original",
+                       "prompt_prepared", "prompt_mode", "template")
+    if any(record.get(field) != manifest.get(field) for field in snapshot_fields):
+        raise HTTPException(409, "Параметры задания изменились. Сохраните результат как новую версию")
+
+    try:
+        source = job_asset(folder, manifest["source"])
+        version_mask = version_asset(folder, version_id, "mask.png").read_bytes()
+        if (sha256(source) != record["source"]["sha256"]
+                or sha256(result) != record["result"]["sha256"]
+                or sha256(version_mask) != record["mask"]["sha256"]):
+            raise ValueError("Файлы версии не совпадают с сохранёнными контрольными суммами")
+        job_mask = manifest.get("mask")
+        if job_mask:
+            current_mask = job_asset(folder, job_mask)
+            if sha256(current_mask) != job_mask["sha256"]:
+                raise ValueError("Текущая маска задания не совпадает с контрольной суммой")
+            if current_mask != version_mask:
+                _, report = difference_map(source, result, result, current_mask)
+                if report["qc"] != "PASS":
+                    raise ValueError("Версия нарушает защиту по текущей маске задания")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return record
+
+
+@app.put("/api/jobs/{job_id}/approval")
+def set_result_approval(job_id: str, payload: dict):
+    version_id = payload.get("version_id")
+    revision = payload.get("revision")
+    if ("version_id" not in payload or (version_id is not None and not isinstance(version_id, str))
+            or type(revision) is not int):
+        raise HTTPException(422, "Укажите версию результата и текущую ревизию задания")
+    with JOB_LOCK:
+        folder, path, manifest = load_job(job_id)
+        if manifest.get("archived") or manifest.get("status") == "PROCESSING":
+            raise HTTPException(409, "Приёмка недоступна для архивного задания или задания в обработке")
+        if revision != manifest.get("revision", 1):
+            raise HTTPException(409, "Задание изменилось. Обновите страницу перед приёмкой")
+        previous = manifest.get("approval")
+        if version_id is None:
+            if not previous:
+                return manifest
+            changes: dict = {}
+            clear_result_approval(manifest, changes)
+            return commit_manifest_change(folder, path, manifest, "RESULT_APPROVAL_REVOKED", changes)
+
+        record = check_version_for_approval(folder, manifest, version_id)
+        if previous and previous["version_id"] == version_id:
+            return manifest
+        approval = {
+            "version_id": version_id,
+            "result_sha256": record["result"]["sha256"],
+            "approved_at": now_iso(),
+        }
+        manifest["approval"] = approval
+        return commit_manifest_change(folder, path, manifest, "RESULT_VERSION_APPROVED", {
+            "approval": {"before": previous, "after": approval},
+        })
 
 
 @app.post("/api/jobs/{job_id}/versions")
