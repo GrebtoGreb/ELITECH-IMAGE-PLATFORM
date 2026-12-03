@@ -46,3 +46,11 @@ Each saved PNG has its own immutable folder under `versions/` in the job directo
 - `GET /api/jobs/{job_id}/versions/{version_id}/{filename}` reads `result.png`, `version.json` and any `mask.png` or `difference.png`. `?download=true` requests an attachment response.
 
 In **История заданий → Версии результата**, users can save a PNG, select a previous result, compare it to the original, and download the stored file. **Сохранить FINAL как версию** is available in **Маски / До–После** for a selected job once its final result passes DIFFERENCE QC. An archived job keeps its existing versions available for review. Saving a version leaves execution, approval and publication states unchanged.
+
+## Magnific pilot
+
+Set `MAGNIFIC_API_KEY` in the local backend environment. In a Magnific draft, save the mask to the job, then open its Magnific panel in **История заданий**. The preview shows the selected revision, prompt, source and supported image references. Confirm the transfer and credit use to submit that revision. One job can submit one generation. If the submission response is uncertain, check the provider's history before starting another job.
+
+The pilot requests one Nano Banana Pro Flash result at `1K` using the nearest supported aspect ratio (within 2% of the source). **Проверить статус Magnific** checks the recorded task ID. A completed image with matching aspect ratio is resampled to the original dimensions if needed, processed through the saved mask and PIXEL LOCK, checked with DIFFERENCE MAP, and stored as a result version. Human approval remains part of the workflow.
+
+Provider contract: [staging uploads](https://docs.magnific.com/upload-files), [create image](https://docs.magnific.com/api-reference/text-to-image/nano-banana-pro-flash/generate), [task status](https://docs.magnific.com/api-reference/text-to-image/nano-banana-pro-flash/task-by-id).

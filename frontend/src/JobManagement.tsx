@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import JobResultVersions from './JobResultVersions';
+import JobMagnific from './JobMagnific';
 import {
   Archive,
   ArchiveRestore,
@@ -503,7 +504,12 @@ export default function JobManagement() {
                         </a>
                       ))}</div>}
                   </div>
-                  <JobResultVersions key={detail.job_id} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)} archived={detail.archived}/>
+                  {detail.provider === 'magnific_nano_banana' && <JobMagnific key={detail.job_id} jobId={detail.job_id} revision={detail.revision ?? 1} onUpdated={() => {
+                    void requestJob('/api/jobs/' + encodeURIComponent(detail.job_id), 'GET')
+                      .then(updated => setDetail(current => current?.job_id === updated.job_id ? updated : current))
+                      .catch(err => setError(err.message));
+                  }}/>}
+                  <JobResultVersions key={detail.job_id + ':' + detail.revision} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)} archived={detail.archived}/>
                   <div className="jm-execution">
                     <div><b>Вызов AI-провайдера</b><span>{detail.execution.provider_called ? 'Выполнен' : 'Не выполнялся'}</span></div>
                     <div><b>Проверка QC</b><span>{detail.execution.qc_passed ? 'Пройдена' : 'Не выполнялась'}</span></div>

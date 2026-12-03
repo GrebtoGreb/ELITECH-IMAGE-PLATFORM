@@ -21,9 +21,10 @@ from starlette.concurrency import run_in_threadpool
 from PIL import Image, UnidentifiedImageError
 
 from .segmentation import segment_object
-from .pixel_lock import pixel_lock
+from .pixel_lock import _decode, pixel_lock
 from .difference_map import difference_map
-from .result_versions import list_versions, save_version, version_asset
+from .result_versions import job_asset, list_versions, save_version, sha256, version_asset
+from . import magnific
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
@@ -395,6 +396,7 @@ def duplicate_job(job_id: str):
                 copy_job_file(source_folder, target_folder, reference)
 
             manifest = copy.deepcopy(source_manifest)
+            manifest.pop("magnific", None)
             created_at = now_iso()
             manifest.update(
                 {
@@ -657,6 +659,129 @@ async def save_job_mask(job_id: str, file: UploadFile = File(...)):
             if temporary.exists():
                 temporary.unlink()
             raise
+
+
+def prepare_magnific(folder: Path, manifest: dict) -> tuple[dict, list[tuple[str, bytes]]]:
+    ensure_editable(manifest)
+    if manifest.get("provider") != "magnific_nano_banana":
+        raise HTTPException(422, "Выберите Nano Banana через Magnific в параметрах задания")
+    source = manifest.get("source") or {}
+    if source.get("content_type") not in magnific.IMAGE_TYPES:
+        raise ValueError("Для Magnific нужен исходник PNG, JPG или WebP")
+    references = manifest.get("references") or []
+    selected = [source, *(ref for ref in references if ref.get("content_type") in magnific.IMAGE_TYPES)]
+    if len(selected) > 14:
+        raise ValueError("Magnific принимает до 14 изображений вместе с исходником")
+    images = [(item["content_type"], job_asset(folder, item)) for item in selected]
+    sizes = [_decode(payload).size for _, payload in images]
+    aspect = magnific.aspect_for(sizes[0])
+    mask_info = manifest.get("mask")
+    if not mask_info:
+        raise ValueError("Сохраните маску в задании, чтобы проверить защищённые пиксели результата")
+    mask = job_asset(folder, mask_info)
+    if sha256(mask) != mask_info.get("sha256") or _decode(mask, True).size != sizes[0]:
+        raise ValueError("Сохранённая маска не соответствует исходнику")
+    prompt = (manifest.get("prompt_prepared") or manifest.get("prompt_original") or "").strip()
+    if not prompt:
+        raise ValueError("В задании отсутствует промпт")
+    return {
+        "revision": manifest.get("revision", 1), "model": magnific.MODEL,
+        "resolution": magnific.RESOLUTION, "aspect_ratio": aspect, "prompt": prompt,
+        "files": [item["original_name"] for item in selected],
+    }, images
+
+
+@app.get("/api/jobs/{job_id}/magnific")
+def magnific_preview(job_id: str):
+    folder, _, manifest = load_job(job_id)
+    if manifest.get("magnific"):
+        return {"run": manifest["magnific"]}
+    try:
+        preview, _ = prepare_magnific(folder, manifest)
+    except HTTPException as exc:
+        return {"ready": False, "reason": exc.detail}
+    except ValueError as exc:
+        return {"ready": False, "reason": str(exc)}
+    ready = bool(os.getenv("MAGNIFIC_API_KEY", "").strip())
+    return {"preview": preview, "ready": ready, "reason": None if ready else "На backend не настроен MAGNIFIC_API_KEY"}
+
+
+@app.post("/api/jobs/{job_id}/magnific")
+def start_magnific(job_id: str, confirmation: dict):
+    key = os.getenv("MAGNIFIC_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(503, "На backend не настроен MAGNIFIC_API_KEY")
+    with JOB_LOCK:
+        folder, path, manifest = load_job(job_id)
+        if manifest.get("magnific"):
+            return {"run": manifest["magnific"]}
+        if confirmation.get("confirmed") is not True or confirmation.get("revision") != manifest.get("revision", 1):
+            raise HTTPException(409, "Подтвердите текущую ревизию задания")
+        try:
+            preview, images = prepare_magnific(folder, manifest)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        manifest["status"] = "PROCESSING"
+        manifest.setdefault("execution", {}).update(started=True, provider_called=True)
+        manifest["magnific"] = run = {"state": "SUBMITTING", "input": preview}
+        commit_manifest_change(folder, path, manifest, "MAGNIFIC_START_CONFIRMED", {"model": magnific.MODEL})
+
+    try:
+        task_id = magnific.submit(key, preview["prompt"], preview["aspect_ratio"], images)
+        run.update(state="RUNNING", task_id=task_id)
+    except (magnific.MagnificError, ValueError) as exc:
+        run.update(state="SUBMISSION_UNKNOWN", message=str(exc))
+        manifest["status"] = "FAILED"
+    with JOB_LOCK:
+        commit_manifest_change(folder, path, manifest, "MAGNIFIC_SUBMISSION_RECORDED", {"state": run["state"]})
+    return {"run": run}
+
+
+@app.post("/api/jobs/{job_id}/magnific/check")
+def check_magnific(job_id: str):
+    folder, _, manifest = load_job(job_id)
+    run = manifest.get("magnific")
+    if not run or run["state"] != "RUNNING":
+        return {"run": run}
+    key = os.getenv("MAGNIFIC_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(503, "На backend не настроен MAGNIFIC_API_KEY")
+    try:
+        status, result = magnific.check(key, run["task_id"])
+    except (magnific.MagnificError, ValueError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if status in {"CREATED", "IN_PROGRESS"}:
+        return {"run": {**run, "provider_status": status}}
+
+    with JOB_LOCK:
+        folder, path, manifest = load_job(job_id)
+        run = manifest["magnific"]
+        if run["state"] != "RUNNING":
+            return {"run": run}
+        if status == "FAILED":
+            run.update(state="FAILED", message="Magnific завершил задание с ошибкой")
+            manifest["status"] = "FAILED"
+        elif result is not None:
+            try:
+                original = job_asset(folder, manifest["source"])
+                mask = job_asset(folder, manifest["mask"])
+                if sha256(mask) != manifest["mask"]["sha256"]:
+                    raise ValueError("Сохранённая маска изменилась")
+                candidate = magnific.normalize_result(result, _decode(original).size)
+                final, _ = pixel_lock(original, candidate, mask)
+                _, report = difference_map(original, candidate, final, mask)
+                if report["qc"] != "PASS":
+                    raise ValueError("DIFFERENCE QC не пройден")
+                saved = save_version(folder, manifest, final, None)
+                manifest["status"] = "QC_PASS"
+                manifest["execution"]["qc_passed"] = True
+                run.update(state="COMPLETE", version_id=saved["version_id"],
+                           restored_pixels=report["restored_pixels"])
+            except ValueError as exc:
+                manifest["status"] = "QC_FAIL"
+                run.update(state="QC_FAIL", message=str(exc))
+        commit_manifest_change(folder, path, manifest, "MAGNIFIC_RESULT_RECORDED", {"state": run["state"]})
+        return {"run": run}
 
 
 @app.get("/api/jobs/{job_id}/versions")

@@ -1,0 +1,130 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import magnific, main
+
+
+def png(size, color, allowed_pixel=None):
+    image = Image.new("RGB", size, color)
+    if allowed_pixel:
+        image.putpixel(allowed_pixel, (255, 255, 255))
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    return stream.getvalue()
+
+
+class MagnificJobTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        jobs = Path(temporary.name) / "jobs"
+        jobs.mkdir()
+        self.enterContext(patch.object(main, "JOBS", jobs))
+        self.enterContext(patch.dict(main.os.environ, {"MAGNIFIC_API_KEY": "mock-key-only"}))
+        self.client = TestClient(main.app)
+        self.original = png((16, 20), (20, 40, 60))
+        response = self.client.post("/api/jobs", files={"source": ("original.png", self.original, "image/png")},
+                                    data={"prompt": "Измени фон", "operations": json.dumps(["Замена фона"])})
+        self.assertEqual(response.status_code, 200)
+        self.job = "/api/jobs/" + response.json()["job_id"]
+        self.url = self.job + "/magnific"
+
+    def put_mask(self):
+        mask = png((16, 20), (0, 0, 0), (2, 3))
+        saved = self.client.post(self.job + "/mask", files={"file": ("mask.png", mask, "image/png")})
+        self.assertEqual(saved.status_code, 200)
+        return saved.json()["revision"]
+
+    def test_preview_and_validation_make_no_provider_requests(self):
+        with patch.object(magnific, "request") as transport:
+            self.assertFalse(self.client.get(self.url).json()["ready"])
+            revision = self.put_mask()
+            preview = self.client.get(self.url).json()
+            self.assertTrue(preview["ready"])
+            self.assertEqual(preview["preview"]["files"], ["original.png"])
+            self.assertEqual(self.client.post(self.url, json={"confirmed": True, "revision": 0}).status_code, 409)
+            self.assertEqual(self.client.post(self.url, json={"confirmed": False, "revision": revision}).status_code, 409)
+            transport.assert_not_called()
+
+    def test_mock_http_flow_saves_a_protected_version_and_starts_once(self):
+        revision = self.put_mask()
+        generated = png((32, 40), (230, 15, 44))
+        calls = []
+
+        def fake_request(method, url, body, headers, limit=0):
+            calls.append((method, url))
+            if url.endswith("/uploads/request-url"):
+                self.assertEqual(json.loads(body), {"files": [{"content_type": "image/png"}]})
+                return json.dumps({"files": [{"upload_url": "https://storage.googleapis.com/mock/upload?token=redacted",
+                                              "asset_url": "https://cdn-magnific.freepik.com/mock/source.png",
+                                              "headers": {"Content-Type": "image/png"}}]}).encode()
+            if method == "PUT":
+                self.assertEqual(body, self.original)
+                self.assertNotIn("x-magnific-api-key", headers)
+                return b""
+            if url == magnific.GENERATE:
+                self.assertEqual(json.loads(body)["aspect_ratio"], "4:5")
+                self.assertEqual(json.loads(body)["reference_images"][0]["mime_type"], "image/png")
+                return b'{"data":{"task_id":"test-task","status":"CREATED"}}'
+            if url.endswith("/test-task"):
+                return b'{"data":{"task_id":"test-task","status":"COMPLETED","generated":["https://ai-statics.freepik.com/mock/result.png"]}}'
+            if url.endswith("result.png"):
+                self.assertNotIn("x-magnific-api-key", headers)
+                return generated
+            self.fail(f"Unexpected mock request: {method} {url}")
+
+        with patch.object(magnific, "request", side_effect=fake_request):
+            start = self.client.post(self.url, json={"confirmed": True, "revision": revision})
+            self.assertEqual(start.json()["run"]["state"], "RUNNING")
+            again = self.client.post(self.url, json={"confirmed": True, "revision": revision})
+            self.assertEqual(start.json(), again.json())
+            result = self.client.post(self.url + "/check").json()["run"]
+            self.assertEqual(result["state"], "COMPLETE")
+            self.assertEqual(result["restored_pixels"], 319)
+            self.assertEqual(self.client.post(self.url + "/check").json()["run"], result)
+            self.assertEqual([method for method, _ in calls], ["POST", "PUT", "POST", "GET", "GET"])
+
+        items = self.client.get(self.job + "/versions").json()["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["qc"]["qc"], "PASS")
+        png_url = self.job + "/versions/" + result["version_id"] + "/result.png"
+        with Image.open(io.BytesIO(self.client.get(png_url).content)) as image:
+            self.assertEqual(image.getpixel((0, 0)), (20, 40, 60, 255))
+            self.assertEqual(image.getpixel((2, 3)), (230, 15, 44, 255))
+        manifest = self.client.get(self.job).json()
+        self.assertFalse(manifest["execution"]["publication_eligible"])
+        duplicate = self.client.post(self.job + "/duplicate").json()
+        self.assertNotIn("magnific", duplicate)
+
+    def test_uncertain_submission_is_not_resent(self):
+        revision = self.put_mask()
+        payload = {"confirmed": True, "revision": revision}
+        with patch.object(magnific, "submit", side_effect=magnific.MagnificError("Timeout")) as submit:
+            save = self.client.post(self.url, json=payload).json()
+            self.assertEqual(save["run"]["state"], "SUBMISSION_UNKNOWN")
+            self.assertEqual(self.client.post(self.url, json=payload).json(), save)
+            submit.assert_called_once()
+
+    def test_waits_for_completion_and_rejects_a_result_with_wrong_aspect_ratio(self):
+        revision = self.put_mask()
+        with patch.object(magnific, "submit", return_value="test-task"):
+            start = self.client.post(self.url, json={"confirmed": True, "revision": revision})
+            self.assertEqual(start.json()["run"]["state"], "RUNNING")
+
+        square = png((20, 20), (230, 15, 44))
+        with patch.object(magnific, "check", side_effect=[("IN_PROGRESS", None), ("COMPLETED", square)]):
+            waiting = self.client.post(self.url + "/check").json()["run"]
+            self.assertEqual(waiting["state"], "RUNNING")
+            self.assertEqual(waiting["provider_status"], "IN_PROGRESS")
+            failed = self.client.post(self.url + "/check").json()["run"]
+            self.assertEqual(failed["state"], "QC_FAIL")
+
+        self.assertEqual(self.client.get(self.job + "/versions").json()["items"], [])
+        self.assertFalse(self.client.get(self.job).json()["execution"]["publication_eligible"])
