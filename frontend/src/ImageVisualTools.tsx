@@ -152,9 +152,11 @@ type Props = {
   initialSourceUrl?: string | null;
   initialSourceName?: string | null;
   onUseFooter?: (input: FooterMaskInput) => void;
+  footerCollision?: { source: HTMLImageElement; highlight: HTMLCanvasElement } | null;
+  onDismissFooterCollision?: () => void;
 };
 
-export default function ImageVisualTools({ initialSourceUrl, initialSourceName, onUseFooter }: Props) {
+export default function ImageVisualTools({ initialSourceUrl, initialSourceName, onUseFooter, footerCollision, onDismissFooterCollision }: Props) {
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
   const [pixelResult, setPixelResult] = useState<{ src: string; mask: HTMLCanvasElement; original: string; candidate: string; restored: number; changed: number; violations: number } | null>(null);
@@ -226,6 +228,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const sourceUrl = localSource?.src || jobSource?.src || initialSourceUrl || null;
   const sourceName = localSource?.name || jobSource?.name || initialSourceName || 'source';
   const source = useLoadedImage(sourceUrl, Boolean(jobSource && !localSource));
+  const collisionHighlight = footerCollision && footerCollision.source === source ? footerCollision.highlight : null;
+  useEffect(() => {
+    if (collisionHighlight) holderRef.current?.scrollIntoView({ block: 'center' });
+  }, [collisionHighlight]);
   const result = localResult;
   const resultImage = useLoadedImage(result?.src || null);
   const dimensionsMatch = Boolean(source && resultImage &&
@@ -838,6 +844,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             <span>Плюс расширяет белую область, минус сужает. Независимые зоны защиты не изменяются.</span>
             {maskQC && <span role="status">MASK QC: {maskQC.invalid || maskQC.leaks ? 'FAIL' : 'PASS'} · небинарные пиксели: {maskQC.invalid} · нарушения защиты: {maskQC.leaks}{editablePercent === 0 || editablePercent === 100 ? ' · Внимание: одноцветная маска' : ''}</span>}
           </div>
+          {collisionHighlight && <div className="visual-polygon-controls">
+            <span>Пересечения с последнего предпросмотра FOOTER RND</span>
+            <button type="button" onClick={onDismissFooterCollision}>Скрыть отметки</button>
+          </div>}
           <div className="visual-stage-holder" ref={holderRef}>
             {source ? (
               <Stage
@@ -907,6 +917,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
                     {(maskView || (inverted && tool !== 'lock')) && finalMask && <KonvaImage image={finalMask} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>}
                     {!maskView && locked.map((z, i) => <Rect key={'locked-' + i} x={z.x} y={z.y} width={z.width} height={z.height} fill="rgba(239,68,68,0.24)" stroke="#ff5454" strokeWidth={2 / imageScale} dash={[6 / imageScale, 3 / imageScale]} listening={false}/>)}
                     {!maskView && inverted && tool === 'lock' && draft && <Rect x={draft.x} y={draft.y} width={draft.width} height={draft.height} stroke="#ff5454" strokeWidth={2 / imageScale} listening={false}/>}
+                    {collisionHighlight && <KonvaImage image={collisionHighlight} width={source.naturalWidth} height={source.naturalHeight} listening={false}/>}
                   </Group>
                 </Layer>
               </Stage>

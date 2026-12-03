@@ -104,7 +104,7 @@ type CollisionKind = keyof typeof collisionColors;
 type CollisionArea = { count: number; left: number; top: number; right: number; bottom: number };
 
 export class FooterCollisionError extends Error {
-  constructor(readonly preview: HTMLCanvasElement, readonly areas: Partial<Record<CollisionKind, CollisionArea>>) {
+  constructor(readonly preview: HTMLCanvasElement, readonly highlight: HTMLCanvasElement, readonly areas: Partial<Record<CollisionKind, CollisionArea>>) {
     super(areas.protected && areas.brand ? 'Футер пересекает защищённую область, а передний план закрывает фирменные элементы'
       : areas.brand ? 'Передний план перекрывает логотип, подстрочник или знак гарантии. Проверьте компоновку'
       : 'Новый футер пересекает защищённую область. Проверьте маску и положение текста');
@@ -194,21 +194,21 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
       ctx.drawImage(scratch, 0, 0);
       ctx.restore();
       reader.putImageData(highlights, 0, top);
-      ctx.drawImage(scratch, 0, 0);
       // Mark narrow intersections that can disappear when the preview is scaled down.
       const padding = Math.max(5, Math.round(width / 150));
       for (const kind of Object.keys(areas) as CollisionKind[]) {
         const area = areas[kind]!;
         if (area.count > 400 && area.right - area.left > 5 && area.bottom - area.top > 5) continue;
-        ctx.strokeStyle = `rgb(${collisionColors[kind].join(',')})`;
-        ctx.lineWidth = Math.max(2, width / 500);
-        const left = Math.max(ctx.lineWidth, area.left - padding);
-        const upper = Math.max(ctx.lineWidth, area.top - padding);
-        const right = Math.min(width - ctx.lineWidth, area.right + padding);
-        const bottom = Math.min(height - ctx.lineWidth, area.bottom + padding);
-        ctx.strokeRect(left, upper, right - left, bottom - upper);
+        reader.strokeStyle = `rgb(${collisionColors[kind].join(',')})`;
+        reader.lineWidth = Math.max(2, width / 500);
+        const left = Math.max(reader.lineWidth, area.left - padding);
+        const upper = Math.max(reader.lineWidth, area.top - padding);
+        const right = Math.min(width - reader.lineWidth, area.right + padding);
+        const bottom = Math.min(height - reader.lineWidth, area.bottom + padding);
+        reader.strokeRect(left, upper, right - left, bottom - upper);
       }
-      throw new FooterCollisionError(target, areas);
+      ctx.drawImage(scratch, 0, 0);
+      throw new FooterCollisionError(target, scratch, areas);
     }
 
     const original = ctx.getImageData(0, 0, width, height);

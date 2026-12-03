@@ -7,7 +7,7 @@ type Props = {
   initialSourceUrl?: string;
   initialSourceName?: string;
   passedMask?: FooterMaskInput | null;
-  onEditMask?: () => void;
+  onEditMask?: (highlight?: HTMLCanvasElement) => void;
   onDiscardPassedMask?: () => void;
 };
 const assetRoot = '/footer-assets/';
@@ -38,7 +38,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
   const [mask, setMask] = useState<File | HTMLCanvasElement | null>(passedMask?.mask ?? null);
   const [foreground, setForeground] = useState<File | HTMLCanvasElement | null>(passedMask?.foreground ?? null);
   const [error,setError] = useState('');
-  const [collisions, setCollisions] = useState<FooterCollisionError['areas'] | null>(null);
+  const [collisions, setCollisions] = useState<Pick<FooterCollisionError, 'areas' | 'highlight'> | null>(null);
   const [ready,setReady] = useState(false);
   const [info,setInfo] = useState('');
   const displayCanvas=useRef<HTMLCanvasElement|null>(null);
@@ -109,7 +109,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
       setError(err instanceof Error ? err.message : String(err));
       if (err instanceof FooterCollisionError) {
         showPreview(err.preview);
-        setCollisions(err.areas);
+        setCollisions({ areas: err.areas, highlight: err.highlight });
       }
     });
     return () => {cancelled=true;};
@@ -155,7 +155,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
       {replace ? <>
         {passedMask && mask === passedMask.mask && <div>
           <p>Исходник {passedMask.name} и маска переданы из редактора.</p>
-          <button type="button" onClick={onEditMask}>Уточнить маску в редакторе</button>
+          <button type="button" onClick={() => onEditMask?.(collisions?.highlight)}>Уточнить маску в редакторе</button>
         </div>}
         <label style={{display:'block',marginBottom:14}}>
           PNG-маска из «Маски / До–После»
@@ -182,8 +182,8 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
       </div>
       {error && <div role="alert" style={{color:'#ff7070',marginBottom:12}}>{error}</div>}
       {collisions && <div aria-label="Обозначения на предпросмотре" style={{display:'flex',gap:12,flexWrap:'wrap',marginBottom:10}}>
-        {collisions.protected && <span style={{color:'#ffd36a'}}>Жёлтым отмечены защищённые пиксели под футером</span>}
-        {collisions.brand && <span style={{color:'#66e3ff'}}>Голубым отмечены перекрытые фирменные элементы</span>}
+        {collisions.areas.protected && <span style={{color:'#ffd36a'}}>Жёлтым отмечены защищённые пиксели под футером</span>}
+        {collisions.areas.brand && <span style={{color:'#66e3ff'}}>Голубым отмечены перекрытые фирменные элементы</span>}
       </div>}
       {ready && <div role="status" style={{fontSize:13,opacity:.8,marginBottom:10}}>{info}</div>}
       <canvas ref={displayCanvas} role="img" aria-label={collisions ? 'Карта пересечений футера' : 'Предпросмотр футера'} style={{display:'block',width:'100%',height:'auto',maxHeight:'75vh',objectFit:'contain',background:'#fafafa',borderRadius:8}}/>
