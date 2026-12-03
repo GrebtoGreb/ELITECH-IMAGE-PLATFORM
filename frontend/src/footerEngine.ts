@@ -81,7 +81,7 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
   return {canvas,meta};
 }
 
-type FooterReplacement = { clean?: HTMLImageElement; mask: HTMLImageElement };
+type FooterReplacement = { clean?: HTMLImageElement; mask: HTMLImageElement | HTMLCanvasElement };
 
 export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
@@ -94,7 +94,9 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
   if (replacement) {
     const { width, height } = target;
     const { clean, mask } = replacement;
-    if ([clean, mask].some(input => input && (input.naturalWidth !== width || input.naturalHeight !== height))) {
+    const maskWidth = 'naturalWidth' in mask ? mask.naturalWidth : mask.width;
+    const maskHeight = 'naturalHeight' in mask ? mask.naturalHeight : mask.height;
+    if (maskWidth !== width || maskHeight !== height || (clean && (clean.naturalWidth !== width || clean.naturalHeight !== height))) {
       throw new Error('Размеры очищенной карточки и маски должны совпадать с исходником');
     }
 

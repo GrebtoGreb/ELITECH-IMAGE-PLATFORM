@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Group, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva';
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider';
 import { selectConnectedColorRegion, type ColorSelection } from './colorSelection';
+import type { FooterMaskInput } from './FooterStudio';
 import { Check, Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer, Pentagon } from 'lucide-react';
 
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
@@ -13,17 +14,18 @@ type Tool = 'lock' | 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' |
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
-function useLoadedImage(src: string | null) {
+function useLoadedImage(src: string | null, crossOrigin = false) {
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
     setImage(null);
     if (!src) return;
     const img = new Image();
+    if (crossOrigin) img.crossOrigin = 'anonymous';
     img.onload = () => setImage(img);
     img.onerror = () => setImage(null);
     img.src = src;
     return () => { img.onload = null; img.onerror = null; };
-  }, [src]);
+  }, [src, crossOrigin]);
   return image;
 }
 
@@ -144,9 +146,13 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
   return canvas;
 }
 
-type Props = { initialSourceUrl?: string | null; initialSourceName?: string | null };
+type Props = {
+  initialSourceUrl?: string | null;
+  initialSourceName?: string | null;
+  onUseFooter?: (input: FooterMaskInput) => void;
+};
 
-export default function ImageVisualTools({ initialSourceUrl, initialSourceName }: Props) {
+export default function ImageVisualTools({ initialSourceUrl, initialSourceName, onUseFooter }: Props) {
   const [localSource, setLocalSource] = useState<{ src: string; name: string } | null>(null);
   const [localResult, setLocalResult] = useState<{ src: string; name: string } | null>(null);
   const [pixelResult, setPixelResult] = useState<{ src: string; mask: HTMLCanvasElement; original: string; candidate: string; restored: number; changed: number; violations: number } | null>(null);
@@ -217,7 +223,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
   const [jobSource, setJobSource] = useState<{ src: string; name: string } | null>(null);
   const sourceUrl = localSource?.src || jobSource?.src || initialSourceUrl || null;
   const sourceName = localSource?.name || jobSource?.name || initialSourceName || 'source';
-  const source = useLoadedImage(sourceUrl);
+  const source = useLoadedImage(sourceUrl, Boolean(jobSource && !localSource));
   const result = localResult;
   const resultImage = useLoadedImage(result?.src || null);
   const dimensionsMatch = Boolean(source && resultImage &&
@@ -252,6 +258,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
     return { percent: 100 * count / (finalMask.width * finalMask.height), invalid, leaks };
   }, [finalMask, locked]);
   const editablePercent = maskQC?.percent ?? 0;
+  const canSendFooterMask = Boolean(source && source.getAttribute('src') === sourceUrl && finalMask && maskQC &&
+    !maskQC.invalid && !maskQC.leaks && editablePercent > 0 && editablePercent < 100 &&
+    !draft && !draftStroke && !polygonPoints.length && !objectBusy && !objectPending && !pendingColorSelection);
   const activePixelResult = pixelResult && pixelResult.mask === finalMask &&
     pixelResult.original === sourceUrl && pixelResult.candidate === result?.src ? pixelResult : null;
   useEffect(() => {
@@ -905,6 +914,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName }
           <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <Download size={17}/> Скачать маску PNG (0 / 255)
           </button>
+          {onUseFooter && <button className="visual-export visual-save" type="button" disabled={!canSendFooterMask} onClick={() => {
+            if (canSendFooterMask && source && finalMask) onUseFooter({ source, name: sourceName, mask: finalMask });
+          }}>Передать в FOOTER RND</button>}
           {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}

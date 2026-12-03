@@ -2,7 +2,14 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, ShieldCheck } from 'lucide-react';
 import { composeCard, makeFooter, type FooterKind } from './footerEngine';
 
-type Props = { initialSourceUrl?: string; initialSourceName?: string };
+export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement };
+type Props = {
+  initialSourceUrl?: string;
+  initialSourceName?: string;
+  passedMask?: FooterMaskInput | null;
+  onEditMask?: () => void;
+  onDiscardPassedMask?: () => void;
+};
 const assetRoot = '/footer-assets/';
 const load = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
   const img = new Image();
@@ -22,21 +29,22 @@ async function loadFile(file: File) {
   }
 }
 
-export default function FooterStudio({initialSourceUrl,initialSourceName}: Props) {
+export default function FooterStudio({ initialSourceUrl, initialSourceName, passedMask, onEditMask, onDiscardPassedMask }: Props) {
   const [kind, setKind] = useState<FooterKind>('FOOTER_02');
   const [seed, setSeed] = useState(() => Math.floor(Math.random()*4294967295));
   const [localFile,setLocalFile] = useState<{url:string;name:string}|null>(null);
-  const [replace, setReplace] = useState(false);
+  const [replace, setReplace] = useState(Boolean(passedMask));
   const [clean, setClean] = useState<File | null>(null);
-  const [mask, setMask] = useState<File | null>(null);
+  const [mask, setMask] = useState<File | HTMLCanvasElement | null>(passedMask?.mask ?? null);
   const [error,setError] = useState('');
   const [ready,setReady] = useState(false);
   const [info,setInfo] = useState('');
   const displayCanvas=useRef<HTMLCanvasElement|null>(null);
   const resultCanvas=useRef<HTMLCanvasElement|null>(null);
   const cleanInput = useRef<HTMLInputElement>(null);
-  const src=localFile?.url || initialSourceUrl;
-  const sourceName=localFile?.name || initialSourceName || 'elitech-card';
+  const passedSource = localFile ? undefined : passedMask?.source;
+  const src = localFile?.url || initialSourceUrl;
+  const sourceName = localFile?.name || passedMask?.name || initialSourceName || 'elitech-card';
 
   useEffect(() => () => {if(localFile) URL.revokeObjectURL(localFile.url);},[localFile]);
   function chooseFile(event:ChangeEvent<HTMLInputElement>) {
@@ -45,6 +53,7 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
     if(!file.type.startsWith('image/')) {setError('Нужно изображение JPG, PNG или WebP');return;}
     setClean(null);
     setMask(null);
+    onDiscardPassedMask?.();
     setLocalFile({url:URL.createObjectURL(file),name:file.name});
     event.target.value='';
   }
@@ -60,13 +69,13 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
     resultCanvas.current = null;
     const display = displayCanvas.current;
     display?.getContext('2d')?.clearRect(0, 0, display.width, display.height);
-    if (replace && (!src || !mask)) return;
+    if (replace && ((!src && !passedSource) || !mask)) return;
     (async () => {
       const [base, badge, original, cleanedCard, allowedMask] = await Promise.all([
         load(assetRoot+'footer-base.png'), load(assetRoot+'footer-badge.png'),
-        src ? load(src) : Promise.resolve(null),
+        passedSource ?? (src ? load(src) : null),
         replace && clean ? loadFile(clean) : null,
-        replace && mask ? loadFile(mask) : null,
+        replace ? (mask instanceof File ? loadFile(mask) : mask) : null,
       ]);
       if(cancelled)return;
       const {canvas,meta}=makeFooter(base,badge,kind,seed);
@@ -83,7 +92,7 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
       setReady(true);
     })().catch(err=>{if(!cancelled){resultCanvas.current=null;setError(err instanceof Error?err.message:String(err));}});
     return () => {cancelled=true;};
-  },[kind, seed, src, replace, clean, mask]);
+  },[kind, seed, src, passedSource, replace, clean, mask]);
   function download() {
     if(!ready||!resultCanvas.current)return;
     const canvas=resultCanvas.current;
@@ -122,6 +131,10 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
         }} /> Заменить старый футер
       </label>
       {replace ? <>
+        {passedMask && mask === passedMask.mask && <div>
+          <p>Исходник {passedMask.name} и маска переданы из редактора.</p>
+          <button type="button" onClick={onEditMask}>Уточнить маску в редакторе</button>
+        </div>}
         <label style={{display:'block',marginBottom:14}}>
           PNG-маска из «Маски / До–После»
           <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setMask(event.target.files?.[0] ?? null)} />

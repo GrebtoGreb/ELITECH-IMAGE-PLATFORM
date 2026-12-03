@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import JobManagement from './JobManagement';
 import ImageVisualTools from './ImageVisualTools';
-import FooterStudio from './FooterStudio';
+import FooterStudio, { type FooterMaskInput } from './FooterStudio';
 import { UploadCloud, ImagePlus, WandSparkles, ShieldCheck, FileText, Check, X, ArrowRight, LoaderCircle } from 'lucide-react';
 const operations=['Замена фона','Улучшение освещения','Редактирование товара','Замена персонажа','Добавить человека','Обновление инфографики','Замена FOOTER','FOOTER_01','FOOTER_02','Полная переработка','Создание нового имиджа'];
 const protectedOptions=['Товар и его конструкция','Тексты и характеристики','Логотип ELITECH®','Фирменная нижняя плашка','Знак гарантии','Исходная композиция'];
@@ -9,18 +9,28 @@ const providers=[{id:'magnific_nano_banana',name:'Nano Banana через Magnifi
 type UploadItem={file:File;url:string};
 export default function App(){
  const [activeTab,setActiveTab]=useState<'workspace'|'jobs'|'visual'|'footer'>('workspace');
+ const [footerInput, setFooterInput] = useState<FooterMaskInput | null>(null);
  const [source,setSource]=useState<UploadItem|null>(null),[refs,setRefs]=useState<UploadItem[]>([]),[selected,setSelected]=useState<string[]>([]),[protectedItems,setProtectedItems]=useState<string[]>(protectedOptions),[provider,setProvider]=useState('magnific_nano_banana'),[prompt,setPrompt]=useState(''),[promptMode,setPromptMode]=useState('manual'),[template,setTemplate]=useState(''),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[manifest,setManifest]=useState<any>(null);
  const toggle=(v:string,a:string[],s:(x:string[])=>void)=>s(a.includes(v)?a.filter(x=>x!==v):[...a,v]);
  const toggleOperation=(op:string)=>setSelected(current=>{const next=current.includes(op)?current.filter(x=>x!==op):[...current,op];return op==='FOOTER_01'&&next.includes(op)?next.filter(x=>x!=='FOOTER_02'):op==='FOOTER_02'&&next.includes(op)?next.filter(x=>x!=='FOOTER_01'):next;});
- const acceptSource=(f?:File)=>{if(!f)return;if(!f.type.startsWith('image/')){setStatus('Выберите файл изображения.');return;}setSource({file:f,url:URL.createObjectURL(f)});setManifest(null);setStatus('');};
+ const acceptSource=(f?:File)=>{if(!f)return;if(!f.type.startsWith('image/')){setStatus('Выберите файл изображения.');return;}setFooterInput(null);setSource({file:f,url:URL.createObjectURL(f)});setManifest(null);setStatus('');};
  const addRefs=(list:FileList|null)=>{if(!list)return;setRefs(old=>[...old,...Array.from(list).filter(f=>f.type.startsWith('image/')||f.type==='application/pdf').map(file=>({file,url:file.type.startsWith('image/')?URL.createObjectURL(file):''}))]);};
  async function submit(){if(!source||!selected.length||!prompt.trim()){setStatus('Добавьте исходное изображение, выберите операции и заполните ТЗ.');return;}setBusy(true);try{const fd=new FormData();fd.append('source',source.file);refs.forEach(x=>fd.append('references',x.file));fd.append('operations',JSON.stringify(selected));fd.append('protected_elements',JSON.stringify(protectedItems));fd.append('provider',provider);fd.append('prompt',prompt);fd.append('prompt_mode',promptMode);fd.append('template',template);const base=import.meta.env.VITE_API_BASE_URL||'http://localhost:8000';const res=await fetch(base+'/api/jobs',{method:'POST',body:fd});if(!res.ok)throw new Error('Backend request failed');const data=await res.json();setManifest(data);setStatus('Черновик задания создан. Генерация не запускалась.');}catch{setManifest({job_id:'LOCAL-'+Date.now(),status:'DRAFT_LOCAL',source_file:source.file.name,references:refs.map(x=>x.file.name),operations:selected,protected_elements:protectedItems,provider,prompt_mode:promptMode,prompt_original:prompt,execution_started:false});setStatus('Backend недоступен — показан локальный предпросмотр. Для сохранения запустите FastAPI.');}finally{setBusy(false);}}
  return <main className="shell"><header><div className="brand"><div className="brand-mark">E</div><div><b>ELITECH IMAGE</b><span>WORKSPACE · VISUAL TOOLS EXPERIMENT</span></div></div><nav className="main-nav"><button className={activeTab==='workspace' ? 'active' : ''} onClick={()=>setActiveTab('workspace')}>Рабочее место</button><button className={activeTab==='jobs' ? 'active' : ''} onClick={()=>setActiveTab('jobs')}>История заданий</button><button className={activeTab==='visual' ? 'active' : ''} onClick={()=>setActiveTab('visual')}>Маски / До–После</button><button className={activeTab==='footer' ? 'active' : ''} onClick={()=>setActiveTab('footer')}>FOOTER RND</button></nav></header>
- {activeTab==='jobs' ? <JobManagement/> : activeTab==='visual' ? <ImageVisualTools initialSourceUrl={source?.url} initialSourceName={source?.file.name}/> : activeTab==='footer' ? <FooterStudio initialSourceUrl={source?.url} initialSourceName={source?.file.name}/> : <><section className="intro"><div className="eyebrow">IMAGE OPERATIONS PLATFORM</div><h1>Рабочее пространство<br/><em>изображений</em></h1><p>Загрузите оригинал, выберите операции и сформируйте техническое задание для обработки.</p></section>
+ {(activeTab === 'visual' || footerInput) && <div hidden={activeTab !== 'visual'}>
+   <ImageVisualTools key={source?.url} initialSourceUrl={source?.url} initialSourceName={source?.file.name} onUseFooter={input => {
+     setFooterInput(input);
+     setActiveTab('footer');
+   }}/>
+ </div>}
+ {activeTab==='jobs' ? <JobManagement/> : activeTab==='visual' ? null : activeTab==='footer' ? <FooterStudio
+   initialSourceUrl={source?.url} initialSourceName={source?.file.name} passedMask={footerInput}
+   onEditMask={() => setActiveTab('visual')} onDiscardPassedMask={() => setFooterInput(null)}
+ /> : <><section className="intro"><div className="eyebrow">IMAGE OPERATIONS PLATFORM</div><h1>Рабочее пространство<br/><em>изображений</em></h1><p>Загрузите оригинал, выберите операции и сформируйте техническое задание для обработки.</p></section>
  <div className="steps"><span className="step active"><i>01</i> Выбор файла</span><span className="line"/><span className="step active"><i>02</i> Настройка задания</span></div>
  <div className="layout"><section className="panel"><div className="panel-title"><div><small>ШАГ 01</small><h2>Исходное изображение</h2></div><ImagePlus/></div>
  <label className="dropzone">{source?<><img src={source.url} alt="Предпросмотр"/><span className="replace">Заменить файл</span></>:<><UploadCloud size={34}/><b>Перетащите изображение сюда</b><span>или нажмите, чтобы выбрать</span><small>JPG · PNG · WEBP · TIFF</small></>}<input type="file" accept="image/*" onChange={e=>acceptSource(e.target.files?.[0])}/></label>
- {source&&<div className="file-row"><div className="file-icon"><ImagePlus/></div><div className="file-info"><b>{source.file.name}</b><span>{(source.file.size/1048576).toFixed(2)} MB</span></div><button className="icon-btn" onClick={()=>setSource(null)}><X size={16}/></button></div>}
+ {source&&<div className="file-row"><div className="file-icon"><ImagePlus/></div><div className="file-info"><b>{source.file.name}</b><span>{(source.file.size/1048576).toFixed(2)} MB</span></div><button className="icon-btn" onClick={()=>{setSource(null);setFooterInput(null);}}><X size={16}/></button></div>}
  <div className="subhead"><b>Дополнительные материалы</b><span>Референсы</span></div><label className="ref-upload"><UploadCloud size={18}/> Добавить референсы<input type="file" multiple accept="image/*,.pdf" onChange={e=>addRefs(e.target.files)}/></label>{refs.map((r,i)=><div className="ref-item" key={i}>{r.url?<img src={r.url}/>:<FileText/>}<span>{r.file.name}</span><button className="icon-btn" onClick={()=>setRefs(old=>old.filter((_,n)=>n!==i))}><X size={14}/></button></div>)}
  <div className="note"><ShieldCheck size={17}/><span>Оригинал не перезаписывается. Результаты создаются отдельными версиями.</span></div></section>
  <section className="panel"><div className="panel-title"><div><small>ШАГ 02</small><h2>Параметры задания</h2></div><WandSparkles/></div>
