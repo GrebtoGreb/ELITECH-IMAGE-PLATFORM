@@ -34,6 +34,7 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
   const [info,setInfo] = useState('');
   const displayCanvas=useRef<HTMLCanvasElement|null>(null);
   const resultCanvas=useRef<HTMLCanvasElement|null>(null);
+  const cleanInput = useRef<HTMLInputElement>(null);
   const src=localFile?.url || initialSourceUrl;
   const sourceName=localFile?.name || initialSourceName || 'elitech-card';
 
@@ -59,7 +60,7 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
     resultCanvas.current = null;
     const display = displayCanvas.current;
     display?.getContext('2d')?.clearRect(0, 0, display.width, display.height);
-    if (replace && (!src || !clean || !mask)) return;
+    if (replace && (!src || !mask)) return;
     (async () => {
       const [base, badge, original, cleanedCard, allowedMask] = await Promise.all([
         load(assetRoot+'footer-base.png'), load(assetRoot+'footer-badge.png'),
@@ -69,7 +70,7 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
       ]);
       if(cancelled)return;
       const {canvas,meta}=makeFooter(base,badge,kind,seed);
-      const replacement = cleanedCard && allowedMask ? { clean: cleanedCard, mask: allowedMask } : undefined;
+      const replacement = allowedMask ? { clean: cleanedCard ?? undefined, mask: allowedMask } : undefined;
       const output = original ? composeCard(original, canvas, replacement) : canvas;
       if(cancelled)return;
       resultCanvas.current=output;
@@ -77,7 +78,8 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
       if(!dest)return;
       dest.width=output.width;dest.height=output.height;
       dest.getContext('2d')?.drawImage(output,0,0);
-      setInfo((replace ? 'Маска проверена · ' : '') + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
+      const replacementInfo = replacement ? (cleanedCard ? 'Маска проверена · ' : 'Фон восстановлен по маске · ') : '';
+      setInfo(replacementInfo + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
       setReady(true);
     })().catch(err=>{if(!cancelled){resultCanvas.current=null;setError(err instanceof Error?err.message:String(err));}});
     return () => {cancelled=true;};
@@ -121,14 +123,18 @@ export default function FooterStudio({initialSourceUrl,initialSourceName}: Props
       </label>
       {replace ? <>
         <label style={{display:'block',marginBottom:14}}>
-          Очищенная карточка без старой плашки и знака
-          <input key={src} style={{display:'block'}} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setClean(event.target.files?.[0] ?? null)} />
-        </label>
-        <label style={{display:'block',marginBottom:14}}>
           PNG-маска из «Маски / До–После»
           <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setMask(event.target.files?.[0] ?? null)} />
         </label>
-        <p style={{fontSize:13,opacity:.8}}>Белым выделите старую плашку, старый знак и область под новым футером. Текст и товар оставьте на чёрном фоне маски.</p>
+        <p style={{fontSize:13,opacity:.8}}>Белым выделите старую плашку, старый знак и область под новым футером. Текст и товар оставьте на чёрном фоне маски. Для однотонного или градиентного фона проверьте автоматическое восстановление на предпросмотре.</p>
+        <label style={{display:'block',marginBottom:14}}>
+          Очищенная карточка без старой плашки и знака (необязательно)
+          <input ref={cleanInput} key={src} style={{display:'block'}} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setClean(event.target.files?.[0] ?? null)} />
+        </label>
+        {clean && <button type="button" onClick={() => {
+          if (cleanInput.current) cleanInput.current.value = '';
+          setClean(null);
+        }}>Восстановить фон по маске</button>}
       </> : <p style={{fontSize:13,opacity:.8}}>Без карточки показывается сам футер. Для наложения загрузите карточку со свободным нижним краем.</p>}
       <div style={{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',margin:'12px 0'}}>
         <button type="button" disabled={!ready} onClick={download}><Download size={15}/> Скачать PNG</button>

@@ -1,6 +1,8 @@
 /** Deterministic decorative-only RND for approved ELITECH footer raster assets.
  * Footer base and warranty badge are immutable input PNGs. No AI or font redraw.
  */
+import { restoreFooterBackground } from './footerBackground';
+
 export type FooterKind = 'FOOTER_01' | 'FOOTER_02';
 export type Band = { topX: number; width: number; opacity: number };
 export const FOOTER_WIDTH = 1529;
@@ -79,7 +81,7 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
   return {canvas,meta};
 }
 
-type FooterReplacement = { clean: HTMLImageElement; mask: HTMLImageElement };
+type FooterReplacement = { clean?: HTMLImageElement; mask: HTMLImageElement };
 
 export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
@@ -92,7 +94,7 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
   if (replacement) {
     const { width, height } = target;
     const { clean, mask } = replacement;
-    if ([clean, mask].some(input => input.naturalWidth !== width || input.naturalHeight !== height)) {
+    if ([clean, mask].some(input => input && (input.naturalWidth !== width || input.naturalHeight !== height))) {
       throw new Error('Размеры очищенной карточки и маски должны совпадать с исходником');
     }
 
@@ -119,8 +121,13 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
     }
 
     const original = ctx.getImageData(0, 0, width, height);
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(clean, 0, 0);
+    if (clean) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(clean, 0, 0);
+    } else {
+      const restored = restoreFooterBackground(ctx.getImageData(0, 0, width, height), allowed);
+      ctx.putImageData(restored, 0, 0);
+    }
     // Reuse the rasterized footer so the export uses the exact coverage checked above.
     ctx.drawImage(scratch, 0, 0);
     const candidate = ctx.getImageData(0, 0, width, height).data;
