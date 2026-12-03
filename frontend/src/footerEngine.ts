@@ -74,14 +74,27 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
   // Lower the upper edge and crop the bottom red margin without scaling the artwork.
   ctx.clearRect(0, 0, FOOTER_WIDTH, FOOTER_HEIGHT);
   ctx.putImageData(changed, 0, BASE_OFFSET_Y);
+  const brands = document.createElement('canvas');
+  brands.width = FOOTER_WIDTH;
+  brands.height = FOOTER_HEIGHT;
+  const brandContext = brands.getContext('2d');
+  if (!brandContext) throw new Error('Canvas2D недоступен');
+  // Bounds of the logo, registered mark, and slogan on the approved base PNG.
+  brandContext.fillRect(916, 124 + BASE_OFFSET_Y, 539, 185);
   if(kind==='FOOTER_01'){
     if(badge.naturalWidth!==290 || badge.naturalHeight!==290) throw new Error('Некорректный эталон знака гарантии');
     ctx.drawImage(badge, 58, BADGE_TOP);
+    brandContext.drawImage(badge, 58, BADGE_TOP);
   }
-  return {canvas,meta};
+  return {canvas, meta, brands};
 }
 
-type FooterReplacement = { clean?: HTMLImageElement; mask: HTMLImageElement | HTMLCanvasElement };
+type MaskSource = HTMLImageElement | HTMLCanvasElement;
+type FooterReplacement = {
+  clean?: HTMLImageElement;
+  mask: MaskSource;
+  foreground?: { mask: MaskSource; brands: HTMLCanvasElement };
+};
 
 export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
@@ -93,11 +106,11 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
   if(h>target.height) throw new Error('Футер больше исходного изображения');
   if (replacement) {
     const { width, height } = target;
-    const { clean, mask } = replacement;
-    const maskWidth = 'naturalWidth' in mask ? mask.naturalWidth : mask.width;
-    const maskHeight = 'naturalHeight' in mask ? mask.naturalHeight : mask.height;
-    if (maskWidth !== width || maskHeight !== height || (clean && (clean.naturalWidth !== width || clean.naturalHeight !== height))) {
-      throw new Error('Размеры очищенной карточки и маски должны совпадать с исходником');
+    const { clean, mask, foreground } = replacement;
+    const matchesSource = (input: MaskSource) => ('naturalWidth' in input ? input.naturalWidth : input.width) === width &&
+      ('naturalHeight' in input ? input.naturalHeight : input.height) === height;
+    if (!matchesSource(mask) || (clean && !matchesSource(clean)) || (foreground && !matchesSource(foreground.mask))) {
+      throw new Error('Размеры очищенной карточки и масок должны совпадать с исходником');
     }
 
     const scratch = document.createElement('canvas');
@@ -106,18 +119,39 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
     const reader = scratch.getContext('2d', { willReadFrequently: true });
     if (!reader) throw new Error('Canvas2D недоступен');
 
-    reader.drawImage(mask, 0, 0);
-    const allowed = reader.getImageData(0, 0, width, height).data;
-    reader.clearRect(0, 0, width, height);
-    reader.drawImage(footer, 0, height - h, width, h);
-    const overlay = reader.getImageData(0, height - h, width, h).data;
-    const overlayStart = (height - h) * width * 4;
+    const readMask = (source: MaskSource) => {
+      reader.drawImage(source, 0, 0);
+      const pixels = reader.getImageData(0, 0, width, height).data;
+      reader.clearRect(0, 0, width, height);
+      return pixels;
+    };
+    const allowed = readMask(mask);
+    const front = foreground ? readMask(foreground.mask) : null;
+    const top = height - h;
+    let brandPixels: Uint8ClampedArray | null = null;
+    if (foreground) {
+      reader.drawImage(foreground.brands, 0, top, width, h);
+      brandPixels = reader.getImageData(0, top, width, h).data;
+      reader.clearRect(0, top, width, h);
+    }
+    reader.drawImage(footer, 0, top, width, h);
+    const overlay = reader.getImageData(0, top, width, h).data;
+    const overlayStart = top * width * 4;
+    const isBinaryAt = (pixels: Uint8ClampedArray, i: number) => {
+      const shade = pixels[i];
+      return (shade === 0 || shade === 255) && pixels[i + 1] === shade && pixels[i + 2] === shade && pixels[i + 3] === 255;
+    };
     for (let i = 0; i < allowed.length; i += 4) {
-      const shade = allowed[i];
-      if ((shade !== 0 && shade !== 255) || allowed[i + 1] !== shade || allowed[i + 2] !== shade || allowed[i + 3] !== 255) {
-        throw new Error('Загрузите непрозрачную чёрно-белую PNG-маску из «Маски / До–После»');
+      if (!isBinaryAt(allowed, i) || (front && !isBinaryAt(front, i))) {
+        throw new Error('Используйте непрозрачные чёрно-белые PNG-маски');
       }
-      if (shade === 0 && i >= overlayStart && overlay[i - overlayStart + 3] > 0) {
+      const overlayAlpha = i - overlayStart + 3;
+      if (front?.[i] === 255) {
+        allowed[i] = 0;
+        if (overlayAlpha >= 0 && overlay[overlayAlpha] > 0 && brandPixels?.[overlayAlpha]) {
+          throw new Error('Передний план перекрывает логотип, подстрочник или знак гарантии. Проверьте компоновку');
+        }
+      } else if (allowed[i] === 0 && overlayAlpha >= 0 && overlay[overlayAlpha] > 0) {
         throw new Error('Новый футер пересекает защищённую область. Проверьте маску и положение текста');
       }
     }

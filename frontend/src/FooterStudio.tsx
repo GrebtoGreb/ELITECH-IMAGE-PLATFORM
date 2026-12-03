@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, ShieldCheck } from 'lucide-react';
 import { composeCard, makeFooter, type FooterKind } from './footerEngine';
 
-export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement };
+export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement; foreground?: HTMLCanvasElement };
 type Props = {
   initialSourceUrl?: string;
   initialSourceName?: string;
@@ -36,6 +36,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
   const [replace, setReplace] = useState(Boolean(passedMask));
   const [clean, setClean] = useState<File | null>(null);
   const [mask, setMask] = useState<File | HTMLCanvasElement | null>(passedMask?.mask ?? null);
+  const [foreground, setForeground] = useState<File | HTMLCanvasElement | null>(passedMask?.foreground ?? null);
   const [error,setError] = useState('');
   const [ready,setReady] = useState(false);
   const [info,setInfo] = useState('');
@@ -53,6 +54,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
     if(!file.type.startsWith('image/')) {setError('Нужно изображение JPG, PNG или WebP');return;}
     setClean(null);
     setMask(null);
+    setForeground(null);
     onDiscardPassedMask?.();
     setLocalFile({url:URL.createObjectURL(file),name:file.name});
     event.target.value='';
@@ -71,15 +73,20 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
     display?.getContext('2d')?.clearRect(0, 0, display.width, display.height);
     if (replace && ((!src && !passedSource) || !mask)) return;
     (async () => {
-      const [base, badge, original, cleanedCard, allowedMask] = await Promise.all([
+      const [base, badge, original, cleanedCard, allowedMask, foregroundMask] = await Promise.all([
         load(assetRoot+'footer-base.png'), load(assetRoot+'footer-badge.png'),
         passedSource ?? (src ? load(src) : null),
         replace && clean ? loadFile(clean) : null,
         replace ? (mask instanceof File ? loadFile(mask) : mask) : null,
+        replace ? (foreground instanceof File ? loadFile(foreground) : foreground) : null,
       ]);
       if(cancelled)return;
-      const {canvas,meta}=makeFooter(base,badge,kind,seed);
-      const replacement = allowedMask ? { clean: cleanedCard ?? undefined, mask: allowedMask } : undefined;
+      const { canvas, meta, brands } = makeFooter(base,badge,kind,seed);
+      const replacement = allowedMask ? {
+        clean: cleanedCard ?? undefined,
+        mask: allowedMask,
+        foreground: foregroundMask ? { mask: foregroundMask, brands } : undefined,
+      } : undefined;
       const output = original ? composeCard(original, canvas, replacement) : canvas;
       if(cancelled)return;
       resultCanvas.current=output;
@@ -88,11 +95,12 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
       dest.width=output.width;dest.height=output.height;
       dest.getContext('2d')?.drawImage(output,0,0);
       const replacementInfo = replacement ? (cleanedCard ? 'Маска проверена · ' : 'Фон восстановлен по маске · ') : '';
-      setInfo(replacementInfo + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
+      const foregroundInfo = foregroundMask ? 'Передний план защищён · ' : '';
+      setInfo(replacementInfo + foregroundInfo + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
       setReady(true);
     })().catch(err=>{if(!cancelled){resultCanvas.current=null;setError(err instanceof Error?err.message:String(err));}});
     return () => {cancelled=true;};
-  },[kind, seed, src, passedSource, replace, clean, mask]);
+  },[kind, seed, src, passedSource, replace, clean, mask, foreground]);
   function download() {
     if(!ready||!resultCanvas.current)return;
     const canvas=resultCanvas.current;
@@ -128,6 +136,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
           setReplace(event.target.checked);
           setClean(null);
           setMask(null);
+          setForeground(null);
         }} /> Заменить старый футер
       </label>
       {replace ? <>
@@ -139,6 +148,11 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
           PNG-маска из «Маски / До–После»
           <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setMask(event.target.files?.[0] ?? null)} />
         </label>
+        <label style={{display:'block',marginBottom:14}}>
+          PNG-маска переднего плана (необязательно)
+          <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setForeground(event.target.files?.[0] ?? null)} />
+        </label>
+        {foreground && <p style={{fontSize:13,opacity:.8}}>Белая зона маски переднего плана остаётся поверх футера. Проверьте края товара и читаемость текста на плашке.</p>}
         <p style={{fontSize:13,opacity:.8}}>Белым выделите старую плашку, старый знак и область под новым футером. Текст и товар оставьте на чёрном фоне маски. Для однотонного или градиентного фона проверьте автоматическое восстановление на предпросмотре.</p>
         <label style={{display:'block',marginBottom:14}}>
           Очищенная карточка без старой плашки и знака (необязательно)

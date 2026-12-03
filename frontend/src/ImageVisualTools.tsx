@@ -8,9 +8,11 @@ import { Check, Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, Shiel
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
 type BrushStroke = { kind: 'allow' | 'protect'; points: number[]; size: number };
 type PolygonRegion = { kind: 'allow' | 'protect'; points: number[] };
-type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | { type: 'polygon'; polygon: PolygonRegion } | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
+type PolygonAction = { type: 'polygon'; polygon: PolygonRegion; foreground?: boolean };
+type MaskAction = { type: 'rect'; region: Region } | { type: 'brush'; stroke: BrushStroke } | PolygonAction | { type: 'raster'; region: ColorSelection & { kind: 'allow' | 'protect' } };
 type RefinePoint = { x: number; y: number; kind: 'foreground' | 'background' };
-type Tool = 'lock' | 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
+type Tool = 'lock' | 'allow' | 'protect' | 'brush' | 'erase' | 'polygon-allow' | 'polygon-protect' | 'foreground' | 'smart-allow' | 'smart-protect' | 'object' | 'pan';
+const isPolygonTool = (tool: Tool) => tool === 'polygon-allow' || tool === 'polygon-protect' || tool === 'foreground';
 type JobOption = { job_id: string; source: { stored_name: string; original_name: string } };
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -515,7 +517,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
       }
       return;
     }
-    if (tool === 'polygon-allow' || tool === 'polygon-protect') {
+    if (isPolygonTool(tool)) {
       setPolygonPoints(current => [...current, pos.x, pos.y]);
       return;
     }
@@ -542,7 +544,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
     }
     const pos = point(stage);
     if (!pos) return;
-    if ((tool === 'polygon-allow' || tool === 'polygon-protect') && polygonPoints.length) {
+    if (isPolygonTool(tool) && polygonPoints.length) {
       setPolygonHover(pos);
       return;
     }
@@ -582,8 +584,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
       setError('Для замыкания контура укажите минимум три точки.');
       return;
     }
-    const kind = tool === 'polygon-protect' ? 'protect' : 'allow';
-    setActions(current => [...current, { type: 'polygon', polygon: { kind, points: polygonPoints } }]);
+    const kind = tool === 'polygon-allow' ? 'allow' : 'protect';
+    setActions(current => [...current, { type: 'polygon', polygon: { kind, points: polygonPoints }, foreground: tool === 'foreground' }]);
     setPolygonPoints([]);
     setPolygonHover(null);
     setError('');
@@ -731,6 +733,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             <button type="button" className={tool === 'polygon-protect' ? 'active' : ''} onClick={() => selectTool('polygon-protect')}>
               <ShieldCheck size={15}/> Контур −
             </button>
+            {onUseFooter && <button type="button" className={tool === 'foreground' ? 'active' : ''} onClick={() => selectTool('foreground')}>
+              <Pentagon size={15}/> Передний план футера
+            </button>}
             <button type="button" className={tool === 'smart-allow' ? 'active' : ''} onClick={() => selectTool('smart-allow')}>
               <Plus size={15}/> По цвету +
             </button>
@@ -753,9 +758,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
               <Minus size={15}/> Сброс
             </button>
           </div>
-          {(tool === 'polygon-allow' || tool === 'polygon-protect') && (
+          {isPolygonTool(tool) && (
             <div className="visual-polygon-controls">
-              <span>Контур: {polygonPoints.length / 2} точек. Щёлкай по краю товара, затем замкни контур.</span>
+              <span>{polygonPoints.length / 2} точек. {tool === 'foreground' ? 'Обведите товар или текст, который должен остаться поверх футера.' : 'Щёлкай по краю товара, затем замкни контур.'}</span>
               <button type="button" onClick={completePolygon} disabled={polygonPoints.length < 6}><Check size={14}/> Замкнуть</button>
               <button type="button" onClick={() => setPolygonPoints(current => current.slice(0, -2))} disabled={!polygonPoints.length}>Убрать точку</button>
               <button type="button" onClick={() => { setPolygonPoints([]); setPolygonHover(null); }}>Отмена</button>
@@ -890,7 +895,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
                     {!maskView && !inverted && polygonPoints.length >= 2 && (
                       <Line
                         points={[...polygonPoints, ...(polygonHover ? [polygonHover.x, polygonHover.y] : [])]}
-                        stroke={tool === 'polygon-protect' ? '#fa6063' : '#63db84'}
+                        stroke={tool === 'polygon-allow' ? '#63db84' : '#fa6063'}
                         strokeWidth={2 / imageScale} dash={[7 / imageScale, 4 / imageScale]}
                         lineCap="round" listening={false}/>
                     )}
@@ -915,7 +920,11 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             <Download size={17}/> Скачать маску PNG (0 / 255)
           </button>
           {onUseFooter && <button className="visual-export visual-save" type="button" disabled={!canSendFooterMask} onClick={() => {
-            if (canSendFooterMask && source && finalMask) onUseFooter({ source, name: sourceName, mask: finalMask });
+            if (!canSendFooterMask || !source || !finalMask) return;
+            const outlines = actions.filter((action): action is PolygonAction => action.type === 'polygon' && Boolean(action.foreground))
+              .map((action): PolygonAction => ({ type: 'polygon', polygon: { ...action.polygon, kind: 'allow' } }));
+            const foreground = outlines.length ? renderBinaryMask(finalMask.width, finalMask.height, outlines) : undefined;
+            onUseFooter({ source, name: sourceName, mask: finalMask, foreground });
           }}>Передать в FOOTER RND</button>}
           {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
