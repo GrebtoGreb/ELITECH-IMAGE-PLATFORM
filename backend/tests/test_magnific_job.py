@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -128,3 +129,32 @@ class MagnificJobTests(unittest.TestCase):
 
         self.assertEqual(self.client.get(self.job + "/versions").json()["items"], [])
         self.assertFalse(self.client.get(self.job).json()["execution"]["publication_eligible"])
+
+    def test_reads_macos_key_once_and_keeps_it_out_of_job_data(self):
+        revision = self.put_mask()
+        magnific.keychain_key.cache_clear()
+        self.addCleanup(magnific.keychain_key.cache_clear)
+        with patch.object(magnific.sys, "platform", "darwin"), \
+             patch.dict(main.os.environ, {"MAGNIFIC_API_KEY": ""}), \
+             patch.object(magnific.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "mock-keychain\n")) as security, \
+             patch.object(magnific, "submit", return_value="test-task") as submit, \
+             patch.object(magnific, "check", return_value=("IN_PROGRESS", None)) as check:
+            preview = self.client.get(self.url)
+            self.assertTrue(preview.json()["ready"])
+            result = self.client.post(self.url, json={"confirmed": True, "revision": revision})
+            self.assertEqual(result.json()["run"]["state"], "RUNNING")
+            self.assertEqual(self.client.post(self.url + "/check").status_code, 200)
+            self.assertNotIn("mock-keychain", preview.text + result.text + self.client.get(self.job).text)
+            submit.assert_called_once()
+            self.assertEqual(submit.call_args.args[0], "mock-keychain")
+            check.assert_called_once_with("mock-keychain", "test-task")
+            security.assert_called_once()
+            self.assertEqual(security.call_args.args[0], [
+                "/usr/bin/security", "find-generic-password", "-s", "ELITECH Image Platform Magnific",
+                "-a", "magnific", "-w",
+            ])
+
+    def test_environment_takes_priority_over_macos_keychain(self):
+        with patch.object(magnific.sys, "platform", "darwin"), patch.object(magnific, "keychain_key") as keychain:
+            self.assertEqual(magnific.api_key(), "mock-key-only")
+            keychain.assert_not_called()

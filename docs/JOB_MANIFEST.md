@@ -49,7 +49,15 @@ In **История заданий → Версии результата**, user
 
 ## Magnific pilot
 
-Set `MAGNIFIC_API_KEY` in the local backend environment. In a Magnific draft, save the mask to the job, then open its Magnific panel in **История заданий**. The preview shows the selected revision, prompt, source and supported image references. Confirm the transfer and credit use to submit that revision. One job can submit one generation. If the submission response is uncertain, check the provider's history before starting another job.
+On macOS, save the API key in the login keychain. Type the key at the command's password prompt.
+
+```bash
+security add-generic-password -a magnific -s 'ELITECH Image Platform Magnific' -w
+```
+
+The backend reads the entry on first use and keeps the key in memory until restart. Restart the backend after adding or replacing the key. An explicitly configured `MAGNIFIC_API_KEY` takes precedence and is the configuration path on other platforms.
+
+In a Magnific draft, save the mask to the job, then open its Magnific panel in **История заданий**. The preview shows the selected revision, prompt, source and supported image references. Confirm the transfer and credit use to submit that revision. One job can submit one generation. If the submission response is uncertain, check the provider's history before starting another job.
 
 The pilot requests one Nano Banana Pro Flash result at `1K` using the nearest supported aspect ratio (within 2% of the source). **Проверить статус Magnific** checks the recorded task ID. A completed image with matching aspect ratio is resampled to the original dimensions if needed, processed through the saved mask and PIXEL LOCK, checked with DIFFERENCE MAP, and stored as a result version. Human approval remains part of the workflow.
 

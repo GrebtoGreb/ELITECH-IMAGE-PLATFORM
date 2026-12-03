@@ -702,15 +702,15 @@ def magnific_preview(job_id: str):
         return {"ready": False, "reason": exc.detail}
     except ValueError as exc:
         return {"ready": False, "reason": str(exc)}
-    ready = bool(os.getenv("MAGNIFIC_API_KEY", "").strip())
-    return {"preview": preview, "ready": ready, "reason": None if ready else "На backend не настроен MAGNIFIC_API_KEY"}
+    ready = bool(magnific.api_key())
+    return {"preview": preview, "ready": ready, "reason": None if ready else magnific.KEY_REQUIRED}
 
 
 @app.post("/api/jobs/{job_id}/magnific")
 def start_magnific(job_id: str, confirmation: dict):
-    key = os.getenv("MAGNIFIC_API_KEY", "").strip()
+    key = magnific.api_key()
     if not key:
-        raise HTTPException(503, "На backend не настроен MAGNIFIC_API_KEY")
+        raise HTTPException(503, magnific.KEY_REQUIRED)
     with JOB_LOCK:
         folder, path, manifest = load_job(job_id)
         if manifest.get("magnific"):
@@ -743,9 +743,9 @@ def check_magnific(job_id: str):
     run = manifest.get("magnific")
     if not run or run["state"] != "RUNNING":
         return {"run": run}
-    key = os.getenv("MAGNIFIC_API_KEY", "").strip()
+    key = magnific.api_key()
     if not key:
-        raise HTTPException(503, "На backend не настроен MAGNIFIC_API_KEY")
+        raise HTTPException(503, magnific.KEY_REQUIRED)
     try:
         status, result = magnific.check(key, run["task_id"])
     except (magnific.MagnificError, ValueError) as exc:

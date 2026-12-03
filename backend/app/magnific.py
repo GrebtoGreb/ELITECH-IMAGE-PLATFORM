@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import subprocess
+import sys
+from functools import lru_cache
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -19,6 +23,9 @@ RESOLUTION = "1K"
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 ASPECTS = ("1:1", "2:3", "3:2", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "21:9")
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+KEYCHAIN_SERVICE = "ELITECH Image Platform Magnific"
+KEYCHAIN_ACCOUNT = "magnific"
+KEY_REQUIRED = f"Настройте MAGNIFIC_API_KEY или добавьте на Mac запись «{KEYCHAIN_SERVICE}» в Связку ключей"
 
 
 class MagnificError(RuntimeError):
@@ -28,6 +35,30 @@ class MagnificError(RuntimeError):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+@lru_cache(maxsize=1)
+def keychain_key() -> str:
+    try:
+        result = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            check=True,
+            timeout=15,
+        )
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip()
+
+
+def api_key() -> str:
+    configured = os.getenv("MAGNIFIC_API_KEY", "").strip()
+    if configured or sys.platform != "darwin":
+        return configured
+    return keychain_key()
 
 
 def request(method: str, url: str, body: bytes | None, headers: dict, limit: int = 1024 * 1024) -> bytes:
