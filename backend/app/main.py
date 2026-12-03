@@ -16,11 +16,14 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from PIL import Image, UnidentifiedImageError
 
 from .segmentation import segment_object
 from .pixel_lock import pixel_lock
 from .difference_map import difference_map
+from .result_versions import list_versions, save_version, version_asset
 
 ROOT = Path(os.getenv("ELITECH_DATA_DIR", "./data")).resolve()
 JOBS = ROOT / "jobs"
@@ -654,6 +657,50 @@ async def save_job_mask(job_id: str, file: UploadFile = File(...)):
             if temporary.exists():
                 temporary.unlink()
             raise
+
+
+@app.get("/api/jobs/{job_id}/versions")
+def get_result_versions(job_id: str):
+    folder, _, _ = load_job(job_id)
+    return {"items": list_versions(folder)}
+
+
+@app.post("/api/jobs/{job_id}/versions")
+async def store_result_version(job_id: str, result: UploadFile = File(...), mask: UploadFile | None = File(None)):
+    uploads = (result,) if mask is None else (result, mask)
+    payloads = []
+    for upload in uploads:
+        if upload.content_type != "image/png":
+            raise HTTPException(415, "Result and mask must be PNG")
+        payload = await upload.read(MAX_FILE_BYTES + 1)
+        if not payload or len(payload) > MAX_FILE_BYTES:
+            raise HTTPException(413, "PNG is empty or exceeds 25 MB")
+        payloads.append(payload)
+
+    def store():
+        with JOB_LOCK:
+            folder, _, manifest = load_job(job_id)
+            if manifest.get("archived"):
+                raise HTTPException(409, "Archived jobs must be restored before saving a version")
+            try:
+                return save_version(folder, manifest, payloads[0], payloads[1] if mask is not None else None)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+    return await run_in_threadpool(store)
+
+
+@app.get("/api/jobs/{job_id}/versions/{version_id}/{filename}")
+def get_result_version_asset(job_id: str, version_id: str, filename: str, download: bool = False):
+    folder, _, _ = load_job(job_id)
+    try:
+        asset = version_asset(folder, version_id, filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Version asset not found") from exc
+    return FileResponse(
+        asset, filename=f"{job_id}-{version_id[2:14]}-{filename}",
+        content_disposition_type="attachment" if download else "inline",
+    )
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")

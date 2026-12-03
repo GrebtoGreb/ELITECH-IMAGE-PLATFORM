@@ -55,6 +55,10 @@
 .jm-section{border-top:1px solid #303137;padding-top:16px;margin-top:17px}
 .jm-section h3{display:flex;align-items:center;gap:7px;font-size:12px;margin:0 0 12px;color:#eee}
 .jm-section h3 svg{color:#83c396}
+.jm-version-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;color:#c6c6ca;font-size:12px}
+.jm-version-controls .jm-edit-field{flex:1;min-width:170px}
+.jm-version-controls a{text-decoration:none}
+.jm-version-compare{width:100%;height:100%}
 .jm-kv{display:flex;justify-content:space-between;gap:12px;margin:8px 0;font-size:10px}
 .jm-kv span{color:#999}.jm-kv b{color:#e5e5e8;text-align:right;font-weight:600}
 .jm-chips{margin-top:12px}

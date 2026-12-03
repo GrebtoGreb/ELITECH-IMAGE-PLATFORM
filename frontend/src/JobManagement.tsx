@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import JobResultVersions from './JobResultVersions';
 import {
   Archive,
   ArchiveRestore,
@@ -502,6 +503,7 @@ export default function JobManagement() {
                         </a>
                       ))}</div>}
                   </div>
+                  <JobResultVersions key={detail.job_id} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)} archived={detail.archived}/>
                   <div className="jm-execution">
                     <div><b>Вызов AI-провайдера</b><span>{detail.execution.provider_called ? 'Выполнен' : 'Не выполнялся'}</span></div>
                     <div><b>Проверка QC</b><span>{detail.execution.qc_passed ? 'Пройдена' : 'Не выполнялась'}</span></div>

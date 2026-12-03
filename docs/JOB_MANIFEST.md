@@ -36,3 +36,13 @@ A duplicate receives a new job ID, a new job folder and independent copies of th
 
 ## Archive
 Archiving sets archived and archived_at; it does not delete the job folder or any files. Restoring clears the archive fields. Legacy manifests without archived are treated as active.
+
+## Result versions
+
+Each saved PNG has its own immutable folder under `versions/` in the job directory. `version.json` records the save event, the job revision, source and reference identifiers, the prompt and operations, the PNG checksum, and the protection check. The original source and references stay with the job. The version holds its own copy of the binary mask and difference map when a mask is available. The same bytes saved against the same snapshot and mask return the same version ID.
+
+- `POST /api/jobs/{job_id}/versions` accepts `result` as a PNG and an optional `mask` as an opaque binary PNG. The result dimensions must match the source. When the request omits a mask, the server uses the saved job mask if available.
+- `GET /api/jobs/{job_id}/versions` lists versions newest first. Each record includes `PASS`, `FAIL`, or `NOT_RUN` for the protection check. `NOT_RUN` means no mask was available.
+- `GET /api/jobs/{job_id}/versions/{version_id}/{filename}` reads `result.png`, `version.json` and any `mask.png` or `difference.png`. `?download=true` requests an attachment response.
+
+In **История заданий → Версии результата**, users can save a PNG, select a previous result, compare it to the original, and download the stored file. **Сохранить FINAL как версию** is available in **Маски / До–После** for a selected job once its final result passes DIFFERENCE QC. An archived job keeps its existing versions available for review. Saving a version leaves execution, approval and publication states unchanged.

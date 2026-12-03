@@ -4,6 +4,7 @@ import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slide
 import { selectConnectedColorRegion, type ColorSelection } from './colorSelection';
 import type { FooterMaskInput } from './FooterStudio';
 import { makeFooterSelection, type FooterKind } from './footerEngine';
+import { saveResultVersion } from './resultVersions';
 import { Check, Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer, Pentagon } from 'lucide-react';
 
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
@@ -166,6 +167,8 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const [diffResult, setDiffResult] = useState<{src: string; finalSrc: string; report: {mode: 'candidate' | 'final'; qc: string; width: number; height: number; allowed_pixels: number; protected_pixels: number; candidate_protected_changes: number; restored_pixels: number; final_changed_pixels: number; protection_violations: number; allowed_candidate_mismatches: number; map_counts: Record<string, number>}} | null>(null);
   const [diffBusy, setDiffBusy] = useState(false);
   const [diffMessage, setDiffMessage] = useState('');
+  const [savingVersion, setSavingVersion] = useState(false);
+  const [versionMessage, setVersionMessage] = useState<{ finalSrc: string; text: string; error?: boolean } | null>(null);
   const [showDiff, setShowDiff] = useState(false);
   const diffRequest = useRef(0);
   const [pixelBusy, setPixelBusy] = useState(false);
@@ -296,6 +299,27 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const canDownloadFinal = !!activeDiff && !diffBusy && !diffMessage &&
     activeDiff.report.qc === 'PASS' && activeDiff.report.protection_violations === 0 &&
     activeDiff.report.allowed_candidate_mismatches === 0;
+
+  async function saveFinalVersion() {
+    if (!selectedJob || !activePixelResult || !finalMask || !canDownloadFinal || savingVersion) return;
+    const finalSrc = activePixelResult.src;
+    setSavingVersion(true);
+    setVersionMessage(null);
+    try {
+      const [response, mask] = await Promise.all([
+        fetch(finalSrc),
+        new Promise<Blob>((resolve, reject) => finalMask.toBlob(blob => blob
+          ? resolve(blob) : reject(new Error('Не удалось создать PNG-маску')), 'image/png')),
+      ]);
+      if (!response.ok) throw new Error('Не удалось прочитать итоговое изображение');
+      const version = await saveResultVersion(selectedJob, await response.blob(), mask);
+      setVersionMessage({ finalSrc, text: `Сохранено в задании ${selectedJob} · ${version.version_id.slice(2, 10)}` });
+    } catch (error) {
+      setVersionMessage({ finalSrc, text: error instanceof Error ? error.message : 'Не удалось сохранить версию', error: true });
+    } finally {
+      setSavingVersion(false);
+    }
+  }
   useEffect(() => {
     diffRequest.current++;
     setDiffResult(null);
@@ -1022,6 +1046,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
                 a.download = sourceName.replace(/\.[^.]+$/, '') + '_pixel_lock.png';
                 a.click();
               }}><Download size={15}/> Скачать FINAL PNG</button>
+              {selectedJob && <button type="button" disabled={!canDownloadFinal || savingVersion} onClick={saveFinalVersion}>
+                {savingVersion ? 'Сохраняем…' : 'Сохранить FINAL как версию'}
+              </button>}
+              {versionMessage?.finalSrc === activePixelResult.src && <span role={versionMessage.error ? 'alert' : 'status'}>{versionMessage.text}</span>}
             </>}
           </div>
           <div className="visual-toolbar visual-compare-modes" role="group" aria-label="Масштаб изображения при сравнении">
