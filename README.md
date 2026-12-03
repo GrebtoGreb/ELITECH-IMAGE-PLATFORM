@@ -58,6 +58,8 @@ uvicorn app.main:app --reload
 
 The frontend defaults to the backend at `http://localhost:8000`. Set `VITE_API_BASE_URL` in `frontend/.env.local` if needed.
 
+The dimensions and placement of the ELITECH footers are defined in the [footer standard](docs/FOOTER_STANDARD.md).
+
 ## Safety and workflow rules
 
 - Original files are never overwritten.

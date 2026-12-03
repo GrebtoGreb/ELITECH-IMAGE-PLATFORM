@@ -6,6 +6,8 @@ export type Band = { topX: number; width: number; opacity: number };
 export const FOOTER_WIDTH = 1529;
 export const FOOTER_HEIGHT = 368;
 export const LOGO_START_X = 900;
+const BASE_OFFSET_Y = 32;
+const BADGE_TOP = 71;
 
 export function randomBands(seed: number): Band[] {
   let state = seed >>> 0;
@@ -67,10 +69,12 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
         changed.data[i+2]!==original.data[i+2])) throw new Error('QC FAIL: изменён логотип');
     }
   }
-  ctx.putImageData(changed,0,0);
+  // Lower the upper edge and crop the bottom red margin without scaling the artwork.
+  ctx.clearRect(0, 0, FOOTER_WIDTH, FOOTER_HEIGHT);
+  ctx.putImageData(changed, 0, BASE_OFFSET_Y);
   if(kind==='FOOTER_01'){
     if(badge.naturalWidth!==290 || badge.naturalHeight!==290) throw new Error('Некорректный эталон знака гарантии');
-    ctx.drawImage(badge,58,54); // fixed size and placement, same every render
+    ctx.drawImage(badge, 58, BADGE_TOP);
   }
   return {canvas,meta};
 }
