@@ -84,7 +84,7 @@ type FooterReplacement = { clean: HTMLImageElement; mask: HTMLImageElement };
 export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
   target.width=image.naturalWidth;target.height=image.naturalHeight;
-  const ctx=target.getContext('2d');
+  const ctx = target.getContext('2d', { willReadFrequently: Boolean(replacement) });
   if(!ctx) throw new Error('Canvas2D недоступен');
   ctx.drawImage(image,0,0);
   const h=Math.round(target.width*FOOTER_HEIGHT/FOOTER_WIDTH);
@@ -105,8 +105,8 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
     reader.drawImage(mask, 0, 0);
     const allowed = reader.getImageData(0, 0, width, height).data;
     reader.clearRect(0, 0, width, height);
-    reader.drawImage(footer, 0, 0, width, h);
-    const overlay = reader.getImageData(0, 0, width, h).data;
+    reader.drawImage(footer, 0, height - h, width, h);
+    const overlay = reader.getImageData(0, height - h, width, h).data;
     const overlayStart = (height - h) * width * 4;
     for (let i = 0; i < allowed.length; i += 4) {
       const shade = allowed[i];
@@ -118,14 +118,17 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
       }
     }
 
-    reader.clearRect(0, 0, width, height);
-    reader.drawImage(clean, 0, 0);
-    const candidate = reader.getImageData(0, 0, width, height).data;
     const original = ctx.getImageData(0, 0, width, height);
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(clean, 0, 0);
+    // Reuse the rasterized footer so the export uses the exact coverage checked above.
+    ctx.drawImage(scratch, 0, 0);
+    const candidate = ctx.getImageData(0, 0, width, height).data;
     for (let i = 0; i < allowed.length; i += 4) {
       if (allowed[i] === 255) original.data.set(candidate.subarray(i, i + 4), i);
     }
     ctx.putImageData(original, 0, 0);
+    return target;
   }
   ctx.drawImage(footer,0,target.height-h,target.width,h);
   return target;
