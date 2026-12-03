@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, ShieldCheck } from 'lucide-react';
-import { composeCard, makeFooter, FooterCollisionError, type FooterKind } from './footerEngine';
+import { composeCard, makeFooter, loadFooterAssets, FooterCollisionError, type FooterKind } from './footerEngine';
 
-export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement; foreground?: HTMLCanvasElement };
+export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement; foreground?: HTMLCanvasElement; kind?: FooterKind };
 type Props = {
   initialSourceUrl?: string;
   initialSourceName?: string;
@@ -10,13 +10,10 @@ type Props = {
   onEditMask?: (highlight?: HTMLCanvasElement) => void;
   onDiscardPassedMask?: () => void;
 };
-const assetRoot = '/footer-assets/';
 const load = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
   const img = new Image();
   img.onload = () => resolve(img);
-  img.onerror = () => reject(new Error(url.startsWith(assetRoot)
-    ? 'Установите эталоны в frontend/public/footer-assets/'
-    : 'Не удалось прочитать изображение'));
+  img.onerror = () => reject(new Error('Не удалось прочитать изображение'));
   img.src = url;
 });
 
@@ -30,7 +27,7 @@ async function loadFile(file: File) {
 }
 
 export default function FooterStudio({ initialSourceUrl, initialSourceName, passedMask, onEditMask, onDiscardPassedMask }: Props) {
-  const [kind, setKind] = useState<FooterKind>('FOOTER_02');
+  const [kind, setKind] = useState<FooterKind>(passedMask?.kind ?? 'FOOTER_02');
   const [seed, setSeed] = useState(() => Math.floor(Math.random()*4294967295));
   const [localFile,setLocalFile] = useState<{url:string;name:string}|null>(null);
   const [replace, setReplace] = useState(Boolean(passedMask));
@@ -81,8 +78,8 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
     };
     if (replace && ((!src && !passedSource) || !mask)) return;
     (async () => {
-      const [base, badge, original, cleanedCard, allowedMask, foregroundMask] = await Promise.all([
-        load(assetRoot+'footer-base.png'), load(assetRoot+'footer-badge.png'),
+      const [[base, badge], original, cleanedCard, allowedMask, foregroundMask] = await Promise.all([
+        loadFooterAssets(),
         passedSource ?? (src ? load(src) : null),
         replace && clean ? loadFile(clean) : null,
         replace ? (mask instanceof File ? loadFile(mask) : mask) : null,
@@ -150,7 +147,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
           setClean(null);
           setMask(null);
           setForeground(null);
-        }} /> Заменить старый футер
+        }} /> Установить футер по маске
       </label>
       {replace ? <>
         {passedMask && mask === passedMask.mask && <div>
@@ -166,9 +163,9 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
           <input key={src} style={{display:'block'}} type="file" accept="image/png" onChange={event => setForeground(event.target.files?.[0] ?? null)} />
         </label>
         {foreground && <p style={{fontSize:13,opacity:.8}}>Белая зона маски переднего плана остаётся поверх футера. Проверьте края товара и читаемость текста на плашке.</p>}
-        <p style={{fontSize:13,opacity:.8}}>Белым выделите старую плашку, старый знак и область под новым футером. Текст и товар оставьте на чёрном фоне маски. Для однотонного или градиентного фона проверьте автоматическое восстановление на предпросмотре.</p>
+        <p style={{fontSize:13,opacity:.8}}>Белым отметьте область установки нового футера и участки фона, которые нужно очистить. Товар и текст защитите маской. Для однотонного или градиентного фона проверьте восстановление на предпросмотре.</p>
         <label style={{display:'block',marginBottom:14}}>
-          Очищенная карточка без старой плашки и знака (необязательно)
+          Карточка с подготовленным фоном (необязательно)
           <input ref={cleanInput} key={src} style={{display:'block'}} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setClean(event.target.files?.[0] ?? null)} />
         </label>
         {clean && <button type="button" onClick={() => {

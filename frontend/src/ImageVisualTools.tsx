@@ -3,6 +3,7 @@ import { Group, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konv
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider';
 import { selectConnectedColorRegion, type ColorSelection } from './colorSelection';
 import type { FooterMaskInput } from './FooterStudio';
+import { makeFooterSelection, type FooterKind } from './footerEngine';
 import { Check, Download, Eraser, Hand, ImagePlus, Minus, Plus, RotateCcw, ShieldCheck, SquareDashedMousePointer, Pentagon } from 'lucide-react';
 
 type Region = { x: number; y: number; width: number; height: number; kind: 'allow' | 'protect' };
@@ -69,7 +70,7 @@ function refineBinary(pixels: ImageData, radius: number) {
   }
 }
 
-function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false, locked: Region[] = [], refinement = 0): HTMLCanvasElement {
+function renderBinaryMask(width: number, height: number, actions: MaskAction[], inverted = false, locked: Region[] = [], refinement = 0, footerBase?: MaskAction): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -117,6 +118,7 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
       } else ctx.stroke();
     }
   }
+  if (!inverted && footerBase) paint(footerBase);
   for (const action of ordered) paint(action);
   if (inverted) {
     const base = ctx.getImageData(0, 0, width, height);
@@ -126,6 +128,7 @@ function renderBinaryMask(width: number, height: number, actions: MaskAction[], 
       base.data[i + 3] = 255;
     }
     ctx.putImageData(base, 0, 0);
+    if (footerBase) paint(footerBase);
     for (const action of actions.filter(a => kindOf(a) === 'protect')) paint(action);
   }
   if (refinement) {
@@ -174,6 +177,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [actions, setActions] = useState<MaskAction[]>([]);
+  const [footerBase, setFooterBase] = useState<{ source: HTMLImageElement; kind: FooterKind; selection: ColorSelection } | null>(null);
+  const [footerBaseBusy, setFooterBaseBusy] = useState(false);
+  const footerBaseRequest = useRef(0);
   const [locked, setLocked] = useState<Region[]>([]);
   const [snap, setSnap] = useState(true);
   const [refinement, setRefinement] = useState(0);
@@ -249,9 +255,14 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
     x: (containerWidth - (source?.naturalWidth || 0) * imageScale) / 2 + pan.x,
     y: (displayHeight - (source?.naturalHeight || 0) * imageScale) / 2 + pan.y,
   };
-  const finalMask = useMemo(() => source && (actions.length || locked.length)
-    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement)
-    : null, [source, actions, inverted, locked, refinement]);
+  const currentFooterBase = footerBase?.source === source ? footerBase : null;
+  const footerBaseAction = useMemo<MaskAction | undefined>(() => currentFooterBase
+    ? { type: 'raster', region: { ...currentFooterBase.selection, kind: 'allow' } }
+    : undefined, [currentFooterBase]);
+  const maskActions = useMemo(() => footerBaseAction ? [footerBaseAction, ...actions] : actions, [footerBaseAction, actions]);
+  const finalMask = useMemo(() => source && (maskActions.length || locked.length)
+    ? renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement, footerBaseAction)
+    : null, [source, actions, maskActions.length, inverted, locked, refinement, footerBaseAction]);
   const maskQC = useMemo(() => {
     if (!finalMask) return null;
     const pixels = finalMask.getContext('2d')!.getImageData(0, 0, finalMask.width, finalMask.height).data;
@@ -268,7 +279,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const editablePercent = maskQC?.percent ?? 0;
   const canSendFooterMask = Boolean(source && source.getAttribute('src') === sourceUrl && finalMask && maskQC &&
     !maskQC.invalid && !maskQC.leaks && editablePercent > 0 && editablePercent < 100 &&
-    !draft && !draftStroke && !polygonPoints.length && !objectBusy && !objectPending && !pendingColorSelection);
+    !draft && !draftStroke && !polygonPoints.length && !objectBusy && !objectPending && !pendingColorSelection && !footerBaseBusy);
   const activePixelResult = pixelResult && pixelResult.mask === finalMask &&
     pixelResult.original === sourceUrl && pixelResult.candidate === result?.src ? pixelResult : null;
   useEffect(() => {
@@ -412,6 +423,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
 
   function resetEdits() {
     setActions([]);
+    footerBaseRequest.current++;
+    setFooterBase(null);
+    setFooterBaseBusy(false);
     setLocked([]);
     setRefinement(0);
     setInverted(false);
@@ -433,10 +447,10 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   }
 
   async function saveMaskToJob() {
-    if (!selectedJob || !source || !actions.length) return;
+    if (!selectedJob || !maskActions.length || !finalMask) return;
     setJobStatus('Сохраняем PNG-маску…');
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement).toDataURL('image/png');
+      const url = finalMask.toDataURL('image/png');
       const binary = await (await fetch(url)).blob();
       const form = new FormData();
       form.append('file', binary, sourceName.replace(/\.[^.]+$/, '') + '_mask.png');
@@ -681,12 +695,12 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   }
 
   function downloadMask() {
-    if (!source || !actions.length) {
+    if (!maskActions.length || !finalMask) {
       setError('Сначала создайте разрешённую или защищённую область.');
       return;
     }
     try {
-      const url = renderBinaryMask(source.naturalWidth, source.naturalHeight, actions, inverted, locked, refinement).toDataURL('image/png');
+      const url = finalMask.toDataURL('image/png');
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = sourceName.replace(/\.[^.]+$/, '') + '_edit_mask.png';
@@ -694,6 +708,23 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка экспорта маски');
+    }
+  }
+
+  async function addFooterBase(kind: FooterKind) {
+    if (!source || footerBaseBusy) return;
+    const request = ++footerBaseRequest.current;
+    setFooterBaseBusy(true);
+    setError('');
+    try {
+      const selection = await makeFooterSelection(kind, source.naturalWidth, source.naturalHeight);
+      if (request === footerBaseRequest.current) {
+        setFooterBase({ source, kind, selection });
+      }
+    } catch (err) {
+      if (request === footerBaseRequest.current) setError(err instanceof Error ? err.message : 'Не удалось построить контур футера');
+    } finally {
+      if (request === footerBaseRequest.current) setFooterBaseBusy(false);
     }
   }
 
@@ -760,10 +791,20 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             <button type="button" onClick={() => { setActions(current => current.slice(0, -1)); setInverted(false); setMaskView(false); }} disabled={!actions.length}>
               <RotateCcw size={15}/> Отменить
             </button>
-            <button type="button" onClick={() => resetEdits()} disabled={!actions.length && !locked.length && zoom === 1}>
+            <button type="button" onClick={() => resetEdits()} disabled={!maskActions.length && !locked.length && zoom === 1 && !footerBaseBusy}>
               <Minus size={15}/> Сброс
             </button>
           </div>
+          {onUseFooter && <div className="visual-polygon-controls">
+            <span>Контур нового футера</span>
+            <button type="button" disabled={!source || footerBaseBusy} aria-pressed={currentFooterBase?.kind === 'FOOTER_01'} onClick={() => addFooterBase('FOOTER_01')}>FOOTER 01</button>
+            <button type="button" disabled={!source || footerBaseBusy} aria-pressed={currentFooterBase?.kind === 'FOOTER_02'} onClick={() => addFooterBase('FOOTER_02')}>FOOTER 02</button>
+            {currentFooterBase && <button type="button" onClick={() => {
+              footerBaseRequest.current++;
+              setFooterBase(null);
+              setFooterBaseBusy(false);
+            }}>Убрать контур футера</button>}
+          </div>}
           {isPolygonTool(tool) && (
             <div className="visual-polygon-controls">
               <span>{polygonPoints.length / 2} точек. {tool === 'foreground' ? 'Обведите товар или текст, который должен остаться поверх футера.' : 'Щёлкай по краю товара, затем замкни контур.'}</span>
@@ -838,7 +879,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
           <div className="visual-polygon-controls">
             <label><input type="checkbox" checked={snap} onChange={e => setSnap(e.target.checked)}/> Привязка защитных зон к краям (12 экранных px)</label>
             <label>Граница разрешённой области: {refinement > 0 ? '+' : ''}{refinement} px
-              <input type="range" aria-label="Расширение или сужение маски" min="-10" max="10" step="1" value={refinement} disabled={!actions.length} onChange={e => { setRefinement(Number(e.target.value)); setMaskView(true); }}/>
+              <input type="range" aria-label="Расширение или сужение маски" min="-10" max="10" step="1" value={refinement} disabled={!maskActions.length} onChange={e => { setRefinement(Number(e.target.value)); setMaskView(true); }}/>
             </label>
             <button type="button" onClick={() => setRefinement(0)} disabled={!refinement}>Сброс границы</button>
             <span>Плюс расширяет белую область, минус сужает. Независимые зоны защиты не изменяются.</span>
@@ -859,7 +900,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
                 <Layer>
                   <Group x={transform.x} y={transform.y} scaleX={imageScale} scaleY={imageScale}>
                     <KonvaImage image={source} width={source.naturalWidth} height={source.naturalHeight}/>
-                    {!maskView && !inverted && [...actions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
+                    {!maskView && !inverted && [...maskActions, ...(draft ? [{ type: 'rect' as const, region: draft }] : []),
                       ...(draftStroke ? [{ type: 'brush' as const, stroke: draftStroke }] : [])].map((action, index) =>
                       action.type === 'rect' ?
                         <Rect key={index}
@@ -927,7 +968,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             <span>{source ? source.naturalWidth + ' × ' + source.naturalHeight + ' px' : 'Нет изображения'}</span>
             <span>{actions.length} действий · {editablePercent.toFixed(1)}% разрешено</span>
           </div>
-          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
+          <button className="visual-export" type="button" onClick={downloadMask} disabled={!source || !maskActions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <Download size={17}/> Скачать маску PNG (0 / 255)
           </button>
           {onUseFooter && <button className="visual-export visual-save" type="button" disabled={!canSendFooterMask} onClick={() => {
@@ -935,9 +976,9 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
             const outlines = actions.filter((action): action is PolygonAction => action.type === 'polygon' && Boolean(action.foreground))
               .map((action): PolygonAction => ({ type: 'polygon', polygon: { ...action.polygon, kind: 'allow' } }));
             const foreground = outlines.length ? renderBinaryMask(finalMask.width, finalMask.height, outlines) : undefined;
-            onUseFooter({ source, name: sourceName, mask: finalMask, foreground });
+            onUseFooter({ source, name: sourceName, mask: finalMask, foreground, kind: currentFooterBase?.kind });
           }}>Передать в FOOTER RND</button>}
-          {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !actions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
+          {selectedJob && <button className="visual-export visual-save" type="button" onClick={saveMaskToJob} disabled={!source || !maskActions.length || !!maskQC?.invalid || !!maskQC?.leaks}>
             <ShieldCheck size={17}/> Сохранить маску в задании {selectedJob}
           </button>}
           {error && <div className="jm-error">{error}</div>}

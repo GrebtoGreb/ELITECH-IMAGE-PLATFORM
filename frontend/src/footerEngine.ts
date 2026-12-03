@@ -2,6 +2,7 @@
  * Footer base and warranty badge are immutable input PNGs. No AI or font redraw.
  */
 import { restoreFooterBackground } from './footerBackground';
+import type { ColorSelection } from './colorSelection';
 
 export type FooterKind = 'FOOTER_01' | 'FOOTER_02';
 export type Band = { topX: number; width: number; opacity: number };
@@ -10,6 +11,22 @@ export const FOOTER_HEIGHT = 368;
 export const LOGO_START_X = 900;
 const BASE_OFFSET_Y = 32;
 const BADGE_TOP = 71;
+const assetRoot = '/footer-assets/';
+
+export function loadFooterAssets() {
+  return Promise.all(['footer-base.png', 'footer-badge.png'].map(name => new Promise<HTMLImageElement>((resolve, reject) => {
+    const asset = new Image();
+    asset.onload = () => resolve(asset);
+    asset.onerror = () => reject(new Error('Установите эталоны в frontend/public/footer-assets/'));
+    asset.src = assetRoot + name;
+  })));
+}
+
+function scaledFooterHeight(width: number, height: number) {
+  const scaled = Math.max(1, Math.round(width * FOOTER_HEIGHT / FOOTER_WIDTH));
+  if (scaled > height) throw new Error('Футер больше исходного изображения');
+  return scaled;
+}
 
 export function randomBands(seed: number): Band[] {
   let state = seed >>> 0;
@@ -89,6 +106,37 @@ export function makeFooter(base: HTMLImageElement, badge: HTMLImageElement, kind
   return {canvas, meta, brands};
 }
 
+export async function makeFooterSelection(kind: FooterKind, width: number, height: number): Promise<ColorSelection> {
+  const [base, badge] = await loadFooterAssets();
+  const { canvas: footer } = makeFooter(base, badge, kind, 0);
+  const mask = document.createElement('canvas');
+  const overlay = document.createElement('canvas');
+  mask.width = overlay.width = width;
+  mask.height = overlay.height = height;
+  const maskContext = mask.getContext('2d', { willReadFrequently: true });
+  const overlayContext = overlay.getContext('2d');
+  if (!maskContext || !overlayContext) throw new Error('Canvas2D недоступен');
+
+  const scaled = scaledFooterHeight(width, height);
+  const top = height - scaled;
+  maskContext.drawImage(footer, 0, top, width, scaled);
+  const pixels = maskContext.getImageData(0, top, width, scaled);
+  const preview = overlayContext.createImageData(width, scaled);
+  let selected = 0;
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    if (!pixels.data[i + 3]) continue;
+    pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = pixels.data[i + 3] = 255;
+    preview.data[i] = 68;
+    preview.data[i + 1] = 220;
+    preview.data[i + 2] = 114;
+    preview.data[i + 3] = 130;
+    selected++;
+  }
+  maskContext.putImageData(pixels, 0, top);
+  overlayContext.putImageData(preview, 0, top);
+  return { mask, overlay, width, height, coverage: selected / (width * height) };
+}
+
 type MaskSource = HTMLImageElement | HTMLCanvasElement;
 type FooterReplacement = {
   clean?: HTMLImageElement;
@@ -117,8 +165,7 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
   const ctx = target.getContext('2d', { willReadFrequently: Boolean(replacement) });
   if(!ctx) throw new Error('Canvas2D недоступен');
   ctx.drawImage(image,0,0);
-  const h=Math.round(target.width*FOOTER_HEIGHT/FOOTER_WIDTH);
-  if(h>target.height) throw new Error('Футер больше исходного изображения');
+  const h = scaledFooterHeight(target.width, target.height);
   if (replacement) {
     const { width, height } = target;
     const { clean, mask, foreground } = replacement;
