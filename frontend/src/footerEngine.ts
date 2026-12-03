@@ -96,6 +96,21 @@ type FooterReplacement = {
   foreground?: { mask: MaskSource; brands: HTMLCanvasElement };
 };
 
+const collisionColors = {
+  protected: [255, 211, 106],
+  brand: [102, 227, 255],
+} as const;
+type CollisionKind = keyof typeof collisionColors;
+type CollisionArea = { count: number; left: number; top: number; right: number; bottom: number };
+
+export class FooterCollisionError extends Error {
+  constructor(readonly preview: HTMLCanvasElement, readonly areas: Partial<Record<CollisionKind, CollisionArea>>) {
+    super(areas.protected && areas.brand ? 'Футер пересекает защищённую область, а передний план закрывает фирменные элементы'
+      : areas.brand ? 'Передний план перекрывает логотип, подстрочник или знак гарантии. Проверьте компоновку'
+      : 'Новый футер пересекает защищённую область. Проверьте маску и положение текста');
+  }
+}
+
 export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, replacement?: FooterReplacement): HTMLCanvasElement {
   const target=document.createElement('canvas');
   target.width=image.naturalWidth;target.height=image.naturalHeight;
@@ -137,6 +152,25 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
     reader.drawImage(footer, 0, top, width, h);
     const overlay = reader.getImageData(0, top, width, h).data;
     const overlayStart = top * width * 4;
+    let highlights: ImageData | undefined;
+    const areas: Partial<Record<CollisionKind, CollisionArea>> = {};
+    const markCollision = (kind: CollisionKind, offset: number) => {
+      highlights ??= ctx.createImageData(width, h);
+      const [r, g, b] = collisionColors[kind];
+      highlights.data[offset] = r;
+      highlights.data[offset + 1] = g;
+      highlights.data[offset + 2] = b;
+      highlights.data[offset + 3] = 235;
+      const pixel = offset / 4;
+      const x = pixel % width;
+      const y = top + Math.floor(pixel / width);
+      const area = areas[kind] ??= { count: 0, left: x, top: y, right: x, bottom: y };
+      area.count++;
+      area.left = Math.min(area.left, x);
+      area.top = Math.min(area.top, y);
+      area.right = Math.max(area.right, x);
+      area.bottom = Math.max(area.bottom, y);
+    };
     const isBinaryAt = (pixels: Uint8ClampedArray, i: number) => {
       const shade = pixels[i];
       return (shade === 0 || shade === 255) && pixels[i + 1] === shade && pixels[i + 2] === shade && pixels[i + 3] === 255;
@@ -145,15 +179,36 @@ export function composeCard(image: HTMLImageElement, footer: HTMLCanvasElement, 
       if (!isBinaryAt(allowed, i) || (front && !isBinaryAt(front, i))) {
         throw new Error('Используйте непрозрачные чёрно-белые PNG-маски');
       }
-      const overlayAlpha = i - overlayStart + 3;
+      const offset = i - overlayStart;
+      const intersectsFooter = offset >= 0 && overlay[offset + 3] > 0;
       if (front?.[i] === 255) {
         allowed[i] = 0;
-        if (overlayAlpha >= 0 && overlay[overlayAlpha] > 0 && brandPixels?.[overlayAlpha]) {
-          throw new Error('Передний план перекрывает логотип, подстрочник или знак гарантии. Проверьте компоновку');
-        }
-      } else if (allowed[i] === 0 && overlayAlpha >= 0 && overlay[overlayAlpha] > 0) {
-        throw new Error('Новый футер пересекает защищённую область. Проверьте маску и положение текста');
+        if (intersectsFooter && brandPixels?.[offset + 3]) markCollision('brand', offset);
+      } else if (allowed[i] === 0 && intersectsFooter) {
+        markCollision('protected', offset);
       }
+    }
+    if (highlights) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.drawImage(scratch, 0, 0);
+      ctx.restore();
+      reader.putImageData(highlights, 0, top);
+      ctx.drawImage(scratch, 0, 0);
+      // Mark narrow intersections that can disappear when the preview is scaled down.
+      const padding = Math.max(5, Math.round(width / 150));
+      for (const kind of Object.keys(areas) as CollisionKind[]) {
+        const area = areas[kind]!;
+        if (area.count > 400 && area.right - area.left > 5 && area.bottom - area.top > 5) continue;
+        ctx.strokeStyle = `rgb(${collisionColors[kind].join(',')})`;
+        ctx.lineWidth = Math.max(2, width / 500);
+        const left = Math.max(ctx.lineWidth, area.left - padding);
+        const upper = Math.max(ctx.lineWidth, area.top - padding);
+        const right = Math.min(width - ctx.lineWidth, area.right + padding);
+        const bottom = Math.min(height - ctx.lineWidth, area.bottom + padding);
+        ctx.strokeRect(left, upper, right - left, bottom - upper);
+      }
+      throw new FooterCollisionError(target, areas);
     }
 
     const original = ctx.getImageData(0, 0, width, height);

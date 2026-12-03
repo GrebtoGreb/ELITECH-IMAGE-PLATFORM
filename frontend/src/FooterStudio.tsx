@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Download, ShieldCheck } from 'lucide-react';
-import { composeCard, makeFooter, type FooterKind } from './footerEngine';
+import { composeCard, makeFooter, FooterCollisionError, type FooterKind } from './footerEngine';
 
 export type FooterMaskInput = { source: HTMLImageElement; name: string; mask: HTMLCanvasElement; foreground?: HTMLCanvasElement };
 type Props = {
@@ -38,6 +38,7 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
   const [mask, setMask] = useState<File | HTMLCanvasElement | null>(passedMask?.mask ?? null);
   const [foreground, setForeground] = useState<File | HTMLCanvasElement | null>(passedMask?.foreground ?? null);
   const [error,setError] = useState('');
+  const [collisions, setCollisions] = useState<FooterCollisionError['areas'] | null>(null);
   const [ready,setReady] = useState(false);
   const [info,setInfo] = useState('');
   const displayCanvas=useRef<HTMLCanvasElement|null>(null);
@@ -68,9 +69,16 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
     let cancelled=false;
     setReady(false);
     setError('');
+    setCollisions(null);
     resultCanvas.current = null;
     const display = displayCanvas.current;
     display?.getContext('2d')?.clearRect(0, 0, display.width, display.height);
+    const showPreview = (output: HTMLCanvasElement) => {
+      if (!display) return;
+      display.width = output.width;
+      display.height = output.height;
+      display.getContext('2d')?.drawImage(output, 0, 0);
+    };
     if (replace && ((!src && !passedSource) || !mask)) return;
     (async () => {
       const [base, badge, original, cleanedCard, allowedMask, foregroundMask] = await Promise.all([
@@ -90,15 +98,20 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
       const output = original ? composeCard(original, canvas, replacement) : canvas;
       if(cancelled)return;
       resultCanvas.current=output;
-      const dest=displayCanvas.current;
-      if(!dest)return;
-      dest.width=output.width;dest.height=output.height;
-      dest.getContext('2d')?.drawImage(output,0,0);
+      showPreview(output);
       const replacementInfo = replacement ? (cleanedCard ? 'Маска проверена · ' : 'Фон восстановлен по маске · ') : '';
       const foregroundInfo = foregroundMask ? 'Передний план защищён · ' : '';
       setInfo(replacementInfo + foregroundInfo + kind+' · RND seed '+seed+' · диагоналей '+meta.bands.length+' · '+output.width+' × '+output.height+' px');
       setReady(true);
-    })().catch(err=>{if(!cancelled){resultCanvas.current=null;setError(err instanceof Error?err.message:String(err));}});
+    })().catch(err => {
+      if (cancelled) return;
+      resultCanvas.current = null;
+      setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof FooterCollisionError) {
+        showPreview(err.preview);
+        setCollisions(err.areas);
+      }
+    });
     return () => {cancelled=true;};
   },[kind, seed, src, passedSource, replace, clean, mask, foreground]);
   function download() {
@@ -168,8 +181,12 @@ export default function FooterStudio({ initialSourceUrl, initialSourceName, pass
         <span style={{fontSize:13}}><ShieldCheck size={15} style={{verticalAlign:'middle',marginRight:5}}/>Проверка неизменности логотипа и альфа-канала</span>
       </div>
       {error && <div role="alert" style={{color:'#ff7070',marginBottom:12}}>{error}</div>}
+      {collisions && <div aria-label="Обозначения на предпросмотре" style={{display:'flex',gap:12,flexWrap:'wrap',marginBottom:10}}>
+        {collisions.protected && <span style={{color:'#ffd36a'}}>Жёлтым отмечены защищённые пиксели под футером</span>}
+        {collisions.brand && <span style={{color:'#66e3ff'}}>Голубым отмечены перекрытые фирменные элементы</span>}
+      </div>}
       {ready && <div role="status" style={{fontSize:13,opacity:.8,marginBottom:10}}>{info}</div>}
-      <canvas ref={displayCanvas} style={{display:'block',width:'100%',height:'auto',maxHeight:'75vh',objectFit:'contain',background:'#fafafa',borderRadius:8}}/>
+      <canvas ref={displayCanvas} role="img" aria-label={collisions ? 'Карта пересечений футера' : 'Предпросмотр футера'} style={{display:'block',width:'100%',height:'auto',maxHeight:'75vh',objectFit:'contain',background:'#fafafa',borderRadius:8}}/>
     </div>
     <p style={{fontSize:13,opacity:.75}}>Статус: визуально одобренные сборочные кандидаты. Пиксельный QC проверяет неизменность правой области логотипа и прозрачности при RND, но не подтверждает фирменную идентичность источника. Массовое применение и публикация отключены.</p>
   </section>;
