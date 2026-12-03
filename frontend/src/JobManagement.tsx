@@ -86,6 +86,8 @@ const OPERATIONS = [
   'Добавить человека',
   'Обновление инфографики',
   'Замена FOOTER',
+  'FOOTER_01',
+  'FOOTER_02',
   'Полная переработка',
   'Создание нового имиджа',
 ];
@@ -249,7 +251,7 @@ export default function JobManagement() {
       const values = current[field];
       return {
         ...current,
-        [field]: values.includes(value) ? values.filter(item => item !== value) : [...values, value],
+        [field]: values.includes(value) ? values.filter(item => item !== value) : field === 'operations' && (value === 'FOOTER_01' || value === 'FOOTER_02') ? [...values.filter(item => item !== (value === 'FOOTER_01' ? 'FOOTER_02' : 'FOOTER_01')), value] : [...values, value],
       };
     });
   }
