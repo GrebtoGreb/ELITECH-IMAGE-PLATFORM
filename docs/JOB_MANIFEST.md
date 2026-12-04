@@ -71,6 +71,8 @@ Provider contract: [staging uploads](https://docs.magnific.com/upload-files), [c
 
 ## HERO LOOK
 
-Select **HERO LOOK** under **Что будем делать?** to request a product view from slightly below and to the left, with lighting that reveals the product's shape and materials. The source defines the product and its details. Additional images can guide the view and lighting. Keep the existing background unless the brief requests a change.
+Select **HERO LOOK** under **Что будем делать?** to request a low camera angle and lighting that reveals the product's shape and materials. Use a position slightly below and to the left as a starting point and choose the rotation that best shows the model. The source defines the model, geometry, parts, accessories, and markings. Use additional images as references for view and lighting. Use views of the same model to establish previously hidden details. Keep the existing background unless the brief requests a change.
+
+During manual review, compare the rendered parts, controls, accessories, and branding with photographs of the same catalog item. Check that the perspective and light add depth while preserving the product's proportions and materials.
 
 The Magnific preview shows the HERO LOOK instructions and the user's brief together before confirmation. A source with a different aspect ratio is centered on the smallest supported canvas. The service removes the added margins before applying the saved mask and storing the result at the original dimensions. In the saved mask, allow the original product and the area its new silhouette may occupy. The rest of the workflow uses the existing confirmed Magnific launch, PIXEL LOCK, DIFFERENCE QC, version history and manual review.
