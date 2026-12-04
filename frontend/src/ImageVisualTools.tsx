@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import DimensionStudio from './DimensionStudio';
 import { Group, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva';
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider';
 import { selectConnectedColorRegion, type ColorSelection } from './colorSelection';
@@ -237,6 +238,7 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
   const sourceUrl = localSource?.src || jobSource?.src || initialSourceUrl || null;
   const sourceName = localSource?.name || jobSource?.name || initialSourceName || 'source';
   const source = useLoadedImage(sourceUrl, Boolean(jobSource && !localSource));
+  const [showDimensions, setShowDimensions] = useState(false);
   const collisionHighlight = footerCollision && footerCollision.source === source ? footerCollision.highlight : null;
   useEffect(() => {
     if (collisionHighlight) holderRef.current?.scrollIntoView({ block: 'center' });
@@ -760,6 +762,13 @@ export default function ImageVisualTools({ initialSourceUrl, initialSourceName, 
         Отмечайте области, которые AI разрешено менять. Всё чёрное в экспортированной маске защищено,
         белое — разрешено для редактирования. Маска всегда сохраняется в разрешении оригинала.
       </p>
+      <button type="button" aria-expanded={showDimensions} disabled={!source} onClick={() => setShowDimensions(value => !value)}>
+        {showDimensions ? 'Свернуть размеры' : 'Добавить размеры'}
+      </button>
+      {!source && <p>Для разметки размеров сначала загрузите оригинал.</p>}
+      {source && sourceUrl && source.getAttribute('src') === sourceUrl && <div hidden={!showDimensions}>
+        <DimensionStudio key={sourceUrl} source={source} name={localSource?.name || jobSource?.name || initialSourceName || 'ELITECH'}/>
+      </div>}
       <div className="visual-grid">
         <section className="visual-panel">
           <div className="visual-panel-title"><SquareDashedMousePointer size={20}/><h2>Редактор маски</h2></div>
