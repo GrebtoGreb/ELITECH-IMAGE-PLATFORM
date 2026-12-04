@@ -8,13 +8,14 @@ import re
 import subprocess
 import sys
 from functools import lru_cache
+from math import gcd
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from PIL import Image
 
-from .pixel_lock import MAX_BYTES, _decode
+from .pixel_lock import MAX_BYTES, MAX_PIXELS, _decode
 
 BASE = "https://api.magnific.com"
 MODEL = "nano-banana-pro-flash"
@@ -26,6 +27,15 @@ TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 KEYCHAIN_SERVICE = "ELITECH Image Platform Magnific"
 KEYCHAIN_ACCOUNT = "magnific"
 KEY_REQUIRED = f"Настройте MAGNIFIC_API_KEY или добавьте на Mac запись «{KEYCHAIN_SERVICE}» в Связку ключей"
+HERO_LOOK_GUIDANCE = (
+    "HERO LOOK. Покажи товар в естественном ракурсе в три четверти, немного слева и снизу. "
+    "Подбери степень поворота и высоту камеры под форму прибора. Первое изображение задаёт модель товара. "
+    "Дополнительные изображения служат референсами ракурса и света. "
+    "Сохрани все элементы прибора, геометрию, пропорции, масштаб деталей, комплектацию, цвета, материалы и фирменную маркировку. "
+    "Подчеркни рельеф контролируемыми бликами и мягкими тенями. "
+    "Используй естественную предметную перспективу и оставь важные детали модели читаемыми. "
+    "Сохрани характер исходного фона, если в техническом задании не запрошена его замена."
+)
 
 
 class MagnificError(RuntimeError):
@@ -110,6 +120,34 @@ def aspect_for(size: tuple[int, int]) -> str:
     return match
 
 
+def hero_source(image: Image.Image, original: tuple[str, bytes]) -> tuple[str, tuple[str, bytes], dict]:
+    width, height = image.size
+    fits = []
+    for aspect in ASPECTS:
+        across, down = map(int, aspect.split(":"))
+        divisor = gcd(across, down)
+        across, down = across // divisor, down // divisor
+        scale = max((width + across - 1) // across, (height + down - 1) // down)
+        fits.append((aspect, scale * across, scale * down))
+    aspect, padded_width, padded_height = min(fits, key=lambda fit: fit[1] * fit[2])
+    if image.size == (padded_width, padded_height):
+        return aspect, original, {}
+    if padded_width * padded_height > MAX_PIXELS:
+        raise ValueError("Изображение слишком велико для подготовки холста HERO LOOK")
+
+    left = (padded_width - width) // 2
+    top = (padded_height - height) // 2
+    canvas = Image.new("RGBA", (padded_width, padded_height))
+    canvas.paste(image, (left, top))
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    if buffer.tell() > MAX_BYTES:
+        raise ValueError("Подготовленный PNG для HERO LOOK превышает 25 МБ")
+    return aspect, ("image/png", buffer.getvalue()), {
+        "width": padded_width, "height": padded_height, "left": left, "top": top,
+    }
+
+
 def task(data: dict) -> dict:
     value = data.get("data")
     identifier = value.get("task_id") if isinstance(value, dict) else None
@@ -160,12 +198,16 @@ def check(key: str, task_id: str) -> tuple[str, bytes | None]:
     return status, request("GET", asset_url(generated[0]), None, {}, MAX_BYTES)
 
 
-def normalize_result(payload: bytes, size: tuple[int, int]) -> bytes:
+def normalize_result(payload: bytes, size: tuple[int, int], canvas: dict | None = None) -> bytes:
     image = _decode(payload)
-    if abs((image.width / image.height) / (size[0] / size[1]) - 1) > 0.02:
+    model_size = (canvas["width"], canvas["height"]) if canvas else size
+    if abs((image.width / image.height) / (model_size[0] / model_size[1]) - 1) > 0.02:
         raise ValueError("Magnific вернул изображение с другими пропорциями")
-    if image.size != size:
-        image = image.resize(size, Image.Resampling.LANCZOS)
+    if image.size != model_size:
+        image = image.resize(model_size, Image.Resampling.LANCZOS)
+    if canvas:
+        left, top = canvas["left"], canvas["top"]
+        image = image.crop((left, top, left + size[0], top + size[1]))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()

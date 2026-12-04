@@ -68,3 +68,9 @@ In a Magnific draft, save the mask to the job, then open its Magnific panel in *
 The pilot requests one Nano Banana Pro Flash result at `1K` using the nearest supported aspect ratio (within 2% of the source). **Проверить статус Magnific** checks the recorded task ID. A completed image with matching aspect ratio is resampled to the original dimensions if needed, processed through the saved mask and PIXEL LOCK, checked with DIFFERENCE MAP, and stored as a result version. Human approval remains part of the workflow.
 
 Provider contract: [staging uploads](https://docs.magnific.com/upload-files), [create image](https://docs.magnific.com/api-reference/text-to-image/nano-banana-pro-flash/generate), [task status](https://docs.magnific.com/api-reference/text-to-image/nano-banana-pro-flash/task-by-id).
+
+## HERO LOOK
+
+Select **HERO LOOK** under **Что будем делать?** to request a product view from slightly below and to the left, with lighting that reveals the product's shape and materials. The source defines the product and its details. Additional images can guide the view and lighting. Keep the existing background unless the brief requests a change.
+
+The Magnific preview shows the HERO LOOK instructions and the user's brief together before confirmation. A source with a different aspect ratio is centered on the smallest supported canvas. The service removes the added margins before applying the saved mask and storing the result at the original dimensions. In the saved mask, allow the original product and the area its new silhouette may occupy. The rest of the workflow uses the existing confirmed Magnific launch, PIXEL LOCK, DIFFERENCE QC, version history and manual review.

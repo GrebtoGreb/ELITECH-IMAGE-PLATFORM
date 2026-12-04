@@ -50,9 +50,66 @@ class MagnificJobTests(unittest.TestCase):
             preview = self.client.get(self.url).json()
             self.assertTrue(preview["ready"])
             self.assertEqual(preview["preview"]["files"], ["original.png"])
+            self.assertEqual(preview["preview"]["prompt"], "Измени фон")
             self.assertEqual(self.client.post(self.url, json={"confirmed": True, "revision": 0}).status_code, 409)
             self.assertEqual(self.client.post(self.url, json={"confirmed": False, "revision": revision}).status_code, 409)
             transport.assert_not_called()
+
+    def test_hero_look_uses_approved_preview_prompt_and_preserves_user_brief(self):
+        changes = {"operations": ["HERO LOOK"], "prompt_original": "Покажи патрон и боковую рукоятку."}
+        saved = self.client.patch(self.job, json=changes)
+        self.assertEqual(saved.status_code, 200)
+        revision = self.put_mask()
+        with patch.object(magnific, "submit", return_value="hero-task") as submit:
+            preview = self.client.get(self.url).json()["preview"]
+            self.assertTrue(preview["prompt"].startswith("HERO LOOK."))
+            self.assertIn("немного слева и снизу", preview["prompt"])
+            self.assertIn("Сохрани все элементы прибора", preview["prompt"])
+            self.assertTrue(preview["prompt"].endswith(changes["prompt_original"]))
+            submit.assert_not_called()
+            started = self.client.post(self.url, json={"confirmed": True, "revision": revision})
+            self.assertEqual(started.json()["run"]["input"]["prompt"], preview["prompt"])
+            submit.assert_called_once_with("mock-key-only", preview["prompt"], "4:5", [("image/png", self.original)])
+        manifest = self.client.get(self.job).json()
+        self.assertEqual(manifest["operations"], changes["operations"])
+        self.assertEqual(manifest["prompt_original"], changes["prompt_original"])
+
+    def test_hero_look_crops_provider_canvas_before_saving_protected_version(self):
+        original = png((18, 16), (20, 40, 60))
+        created = self.client.post("/api/jobs", files={"source": ("catalog.png", original, "image/png")},
+                                   data={"prompt": "Предметная съёмка", "operations": '["HERO LOOK"]'})
+        self.assertEqual(created.status_code, 200)
+        job = "/api/jobs/" + created.json()["job_id"]
+        url = job + "/magnific"
+        mask = png((18, 16), (0, 0, 0), (0, 3))
+        saved = self.client.post(job + "/mask", files={"file": ("mask.png", mask, "image/png")})
+        self.assertEqual(saved.status_code, 200)
+
+        preview = self.client.get(url).json()["preview"]
+        self.assertEqual(preview["aspect_ratio"], "5:4")
+        self.assertEqual(preview["canvas"], {"width": 20, "height": 16, "left": 1, "top": 0})
+        generated = png((20, 16), (220, 10, 20), (1, 3))
+        with patch.object(magnific, "submit", return_value="hero-padded-task") as submit, \
+             patch.object(magnific, "check", return_value=("COMPLETED", generated)):
+            response = self.client.post(url, json={"confirmed": True, "revision": saved.json()["revision"]})
+            self.assertEqual(response.json()["run"]["state"], "RUNNING")
+            mime, sent = submit.call_args.args[3][0]
+            self.assertEqual(mime, "image/png")
+            with Image.open(io.BytesIO(sent)) as image, Image.open(io.BytesIO(original)) as catalog:
+                self.assertEqual(image.size, (20, 16))
+                self.assertEqual(image.getpixel((0, 3))[3], 0)
+                self.assertEqual(image.crop((1, 0, 19, 16)).tobytes(), catalog.convert("RGBA").tobytes())
+            finished = self.client.post(url + "/check").json()["run"]
+        self.assertEqual(finished["state"], "COMPLETE")
+        self.assertEqual(finished["restored_pixels"], 287)
+        versions = self.client.get(job + "/versions").json()["items"]
+        self.assertEqual(len(versions), 1)
+        self.assertEqual(versions[0]["qc"]["protection_violations"], 0)
+        result = self.client.get(f"{job}/versions/{finished['version_id']}/result.png")
+        with Image.open(io.BytesIO(result.content)) as image:
+            self.assertEqual(image.size, (18, 16))
+            self.assertEqual(image.getpixel((0, 3)), (255, 255, 255, 255))
+            self.assertEqual(image.getpixel((1, 3)), (20, 40, 60, 255))
 
     def test_mock_http_flow_saves_a_protected_version_and_starts_once(self):
         revision = self.put_mask()

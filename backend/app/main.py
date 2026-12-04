@@ -678,21 +678,36 @@ def prepare_magnific(folder: Path, manifest: dict) -> tuple[dict, list[tuple[str
     if len(selected) > 14:
         raise ValueError("Magnific принимает до 14 изображений вместе с исходником")
     images = [(item["content_type"], job_asset(folder, item)) for item in selected]
-    sizes = [_decode(payload).size for _, payload in images]
-    aspect = magnific.aspect_for(sizes[0])
+    original = _decode(images[0][1])
+    for _, payload in images[1:]:
+        _decode(payload)
     mask_info = manifest.get("mask")
     if not mask_info:
         raise ValueError("Сохраните маску в задании, чтобы проверить защищённые пиксели результата")
     mask = job_asset(folder, mask_info)
-    if sha256(mask) != mask_info.get("sha256") or _decode(mask, True).size != sizes[0]:
+    if sha256(mask) != mask_info.get("sha256") or _decode(mask, True).size != original.size:
         raise ValueError("Сохранённая маска не соответствует исходнику")
     prompt = (manifest.get("prompt_prepared") or manifest.get("prompt_original") or "").strip()
     if not prompt:
         raise ValueError("В задании отсутствует промпт")
+    canvas = {}
+    if "HERO LOOK" in manifest.get("operations", []):
+        aspect, images[0], canvas = magnific.hero_source(original, images[0])
+        profile = magnific.HERO_LOOK_GUIDANCE
+        if canvas:
+            profile += (
+                f" Исходник расположен по центру служебного холста {canvas['width']} × {canvas['height']} px. "
+                f"Используй добавленные поля для фона и размести товар в пределах исходной области "
+                f"{original.width} × {original.height} px."
+            )
+        prompt = f"{profile}\n\nТехническое задание пользователя\n{prompt}"
+    else:
+        aspect = magnific.aspect_for(original.size)
     return {
         "revision": manifest.get("revision", 1), "model": magnific.MODEL,
         "resolution": magnific.RESOLUTION, "aspect_ratio": aspect, "prompt": prompt,
         "files": [item["original_name"] for item in selected],
+        **({"canvas": canvas} if canvas else {}),
     }, images
 
 
@@ -772,7 +787,7 @@ def check_magnific(job_id: str):
                 mask = job_asset(folder, manifest["mask"])
                 if sha256(mask) != manifest["mask"]["sha256"]:
                     raise ValueError("Сохранённая маска изменилась")
-                candidate = magnific.normalize_result(result, _decode(original).size)
+                candidate = magnific.normalize_result(result, _decode(original).size, run["input"].get("canvas"))
                 final, _ = pixel_lock(original, candidate, mask)
                 _, report = difference_map(original, candidate, final, mask)
                 if report["qc"] != "PASS":

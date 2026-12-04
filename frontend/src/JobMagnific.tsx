@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-type LaunchPreview = { revision: number; resolution: string; aspect_ratio: string; prompt: string; files: string[] };
+type LaunchPreview = { revision: number; resolution: string; aspect_ratio: string; prompt: string; files: string[];
+  canvas?: { width: number; height: number } };
 type Run = {
   state: 'SUBMITTING' | 'RUNNING' | 'SUBMISSION_UNKNOWN' | 'FAILED' | 'QC_FAIL' | 'COMPLETE';
   task_id?: string;
@@ -75,6 +76,7 @@ export default function JobMagnific({ jobId, revision, onUpdated }: Props) {
       {state?.reason && <p>{state.reason}</p>}
       {state?.preview && <>
         <p>Параметры запроса · {state.preview.aspect_ratio} · {state.preview.resolution}</p>
+        {state.preview.canvas && <p>Холст для Magnific · {state.preview.canvas.width} × {state.preview.canvas.height} px. Сохраняем результат в исходном размере.</p>}
         <p>Файлы для отправки: {state.preview.files.join(', ')}</p>
         <pre className="jm-prompt">{state.preview.prompt}</pre>
         {state.ready && <div className="jm-version-controls">
