@@ -44,7 +44,7 @@ app.add_middleware(
     allow_origins=[value.strip() for value in os.getenv("CORS_ORIGINS", "").split(",") if value.strip()],
     allow_origin_regex=r"^http://(?:localhost|127\.0\.0\.1):517[0-9]$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "PUT"],
     allow_headers=["*"],
     expose_headers=["X-Pixel-Lock-Mode", "X-Pixel-Lock-QC", "X-Pixel-Lock-Protected-Changes",
                     "X-Pixel-Lock-Result-Changes", "X-Pixel-Lock-Violations",

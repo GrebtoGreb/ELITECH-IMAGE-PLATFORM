@@ -48,6 +48,22 @@ class ResultVersionsTests(unittest.TestCase):
             revision = self.client.get(self.job).json()["revision"]
         return self.client.put(self.job + "/approval", json={"version_id": version_id, "revision": revision})
 
+    def test_browser_can_send_approval_from_allowed_local_origin(self):
+        headers = {
+            "Origin": "http://127.0.0.1:5174",
+            "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "content-type",
+        }
+        response = self.client.options(self.job + "/approval", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["access-control-allow-origin"], headers["Origin"])
+        self.assertIn("PUT", response.headers["access-control-allow-methods"].split(", "))
+
+        headers["Origin"] = "https://unrelated.example"
+        rejected = self.client.options(self.job + "/approval", headers=headers)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertNotIn("access-control-allow-origin", rejected.headers)
+
     def test_roundtrip_and_retry_do_not_overwrite_prior_version_or_source(self):
         mask = png(changed=((2, 3), (255, 255, 255)))
         first = png(color=(20, 40, 60), changed=((2, 3), (90, 90, 90)))
