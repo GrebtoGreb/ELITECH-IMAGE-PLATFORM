@@ -57,7 +57,7 @@ def version_asset(job: Path, version_id: str, filename: str) -> Path:
     return target
 
 
-def save_version(job: Path, manifest: dict, result: bytes, uploaded_mask: bytes | None) -> dict:
+def save_version(job: Path, manifest: dict, result: bytes, uploaded_mask: bytes | None, *, hero: dict | None = None) -> dict:
     if not result.startswith(PNG_SIGNATURE):
         raise ValueError("Result must be PNG")
     result_size = _decode(result).size
@@ -82,6 +82,8 @@ def save_version(job: Path, manifest: dict, result: bytes, uploaded_mask: bytes 
         "mask": {"sha256": sha256(mask), "origin": "uploaded" if uploaded_mask is not None else "job"} if mask is not None else None,
         "result": {"sha256": result_hash, "width": result_size[0], "height": result_size[1], "size_bytes": len(result)},
     }
+    if hero is not None:
+        snapshot["hero"] = hero
     version_id = "V-" + sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode())
     versions = job / "versions"
     if versions.resolve() != versions:

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/job-management-v0.3
+      - feature/hero-look-studio
   pull_request:
     branches:
       - main

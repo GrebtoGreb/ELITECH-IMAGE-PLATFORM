@@ -325,6 +325,8 @@ def update_job(job_id: str, payload: dict):
     with JOB_LOCK:
         folder, manifest_path, manifest = load_job(job_id)
         ensure_editable(manifest)
+        if manifest.get("hero_profile") == "G03":
+            raise HTTPException(409, "Измените исходное задание и создайте новый черновик камеры")
         changes = {}
 
         for field, value in payload.items():
@@ -398,6 +400,10 @@ def duplicate_job(job_id: str):
 
             manifest = copy.deepcopy(source_manifest)
             manifest.pop("magnific", None)
+            manifest.pop("hero_run", None)
+            manifest.pop("hero_profile", None)
+            if manifest.get("provider") == "hero_qwen":
+                manifest["provider"] = "other"
             manifest.pop("approval", None)
             created_at = now_iso()
             manifest.update(
@@ -694,6 +700,17 @@ def prepare_magnific(folder: Path, manifest: dict) -> tuple[dict, list[tuple[str
     if "HERO LOOK" in manifest.get("operations", []):
         aspect, images[0], canvas = magnific.hero_source(original, images[0])
         profile = magnific.HERO_LOOK_GUIDANCE
+        if manifest.get("hero_profile") == "G03":
+            from .hero import profile as camera
+            from .hero.lighting import permission
+            if (not permission(mask, original.size).all() or len(images) >= 14
+                    or manifest["operations"] != ["HERO LOOK"]):
+                raise ValueError("Для камеры G03 нужны весь кадр и отдельная операция HERO LOOK")
+            profile = camera.CAMERA + camera.GUIDANCE
+            if len(images) == 2:
+                profile += camera.DETAIL
+            images.append(("image/jpeg", camera.GUIDE.read_bytes()))
+            selected.append({"original_name": "G03.jpg"})
         if canvas:
             profile += (
                 f" Исходник расположен по центру служебного холста {canvas['width']} × {canvas['height']} px. "
@@ -792,7 +809,11 @@ def check_magnific(job_id: str):
                 _, report = difference_map(original, candidate, final, mask)
                 if report["qc"] != "PASS":
                     raise ValueError("DIFFERENCE QC не пройден")
-                saved = save_version(folder, manifest, final, None)
+                info = None
+                if manifest.get("hero_profile") == "G03":
+                    from .hero.profile import metadata
+                    info = metadata(manifest)
+                saved = save_version(folder, manifest, final, None, hero=info)
                 manifest["status"] = "QC_PASS"
                 manifest["execution"]["qc_passed"] = True
                 run.update(state="COMPLETE", version_id=saved["version_id"],
@@ -946,3 +967,8 @@ def get_job_file(job_id: str, filename: str):
         media_type=media_type,
         headers={"Content-Disposition": f'inline; filename="{path.name}"'},
     )
+
+
+# Register the local HERO workspace after the core job routes.
+from .hero import router as hero_router
+app.include_router(hero_router)

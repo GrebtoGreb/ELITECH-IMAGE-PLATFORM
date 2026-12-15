@@ -36,6 +36,7 @@ type ExecutionState = {
 
 type JobManifest = {
   schema_version: string;
+  hero_profile?: string;
   job_id: string;
   status: string;
   created_at: string;
@@ -83,6 +84,7 @@ type EditDraft = {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 const OPERATIONS = [
+  'HERO LOOK',
   'Замена фона',
   'Улучшение освещения',
   'Редактирование товара',
@@ -130,6 +132,7 @@ function statusLabel(status: string) {
 }
 
 function providerLabel(provider: string) {
+  if (provider === "hero_qwen") return "Qwen Image 3 Pro · Singapore";
   const item = PROVIDERS.find(option => option.id === provider);
   return item?.label || provider;
 }
@@ -143,6 +146,19 @@ function errorMessage(data: unknown, fallback: string) {
 }
 
 export default function JobManagement() {
+  const [heroOpen, setHeroOpen] = useState('');
+  const [heroJob, setHeroJob] = useState('');
+  useEffect(() => {
+    if (!heroOpen) return;
+    function receive(event: MessageEvent) {
+      const frame = document.getElementById('heroStudio') as HTMLIFrameElement | null;
+      if (!frame || event.source !== frame.contentWindow || event.origin !== new URL(frame.src).origin) return;
+      if (event.data?.type === 'hero-job' && /^ELI-[A-F0-9]{12}$/.test(event.data.id)) setHeroJob(event.data.id);
+    }
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [heroOpen]);
+  const [heroRefresh, setHeroRefresh] = useState(0);
   const [items, setItems] = useState<JobSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -333,6 +349,7 @@ export default function JobManagement() {
 
   const draftCount = items.filter(item => item.status === 'DRAFT').length;
   const canEdit = !!detail
+    && !detail.hero_profile
     && detail.status === 'DRAFT'
     && !detail.archived
     && !detail.execution.started
@@ -506,12 +523,34 @@ export default function JobManagement() {
                         </a>
                       ))}</div>}
                   </div>
-                  {detail.provider === 'magnific_nano_banana' && <JobMagnific key={detail.job_id} jobId={detail.job_id} revision={detail.revision ?? 1} onUpdated={() => {
+                  {detail.operations.includes('HERO LOOK') && !detail.archived && <section className="jm-section">
+                    <h3>HERO LOOK</h3>
+                    <p className="jm-muted">Выбор ракурса, защита маркировки, свет и локальная правка</p>
+                    <button className="jm-save" type="button" onClick={() => { setHeroJob(detail.job_id); setHeroOpen(detail.job_id); }}>Открыть HERO LOOK</button>
+                    {heroOpen === detail.job_id && <div role="dialog" aria-modal="true" aria-label="HERO LOOK"
+                      style={{ position:'fixed', inset:0, zIndex:9999, display:'flex', flexDirection:'column', background:'#161b22' }}>
+                      <button type="button" className="jm-action" style={{alignSelf:'flex-end', margin:8}}
+                        onClick={() => {
+                          setHeroOpen('');
+                          setHeroRefresh(value => value + 1);
+                          void loadJobs(heroJob, view);
+                          if (heroJob !== detail.job_id) return;
+                          void requestJob('/api/jobs/' + encodeURIComponent(detail.job_id), 'GET')
+                            .then(updated => setDetail(current => current?.job_id === updated.job_id ? updated : current))
+                            .catch(err => setError(err.message));
+                        }}>Закрыть и обновить историю</button>
+                      <iframe id="heroStudio" onLoad={event => {
+                        const frame = event.currentTarget;
+                        frame.contentWindow?.postMessage({type:'hero-identify'}, new URL(frame.src).origin);
+                      }} title="HERO LOOK" style={{ width:'100%', flex:1, border:0 }} src={API_BASE + '/api/jobs/' + encodeURIComponent(detail.job_id) + '/hero/studio'}/>
+                    </div>}
+                  </section>}
+                  {!detail.hero_profile && detail.provider === 'magnific_nano_banana' && <JobMagnific key={detail.job_id} jobId={detail.job_id} revision={detail.revision ?? 1} onUpdated={() => {
                     void requestJob('/api/jobs/' + encodeURIComponent(detail.job_id), 'GET')
                       .then(updated => setDetail(current => current?.job_id === updated.job_id ? updated : current))
                       .catch(err => setError(err.message));
                   }}/>}
-                  <JobResultVersions key={detail.job_id} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)}
+                  <JobResultVersions key={detail.job_id + ":" + heroRefresh} jobId={detail.job_id} sourceUrl={fileUrl(detail.source)}
                     revision={detail.revision ?? 1} archived={detail.archived} processing={detail.status === 'PROCESSING'}
                     approval={detail.approval} onApprovalUpdated={state => setDetail(current =>
                       current?.job_id === detail.job_id ? { ...current, revision: state.revision, approval: state.approval } : current)}/>

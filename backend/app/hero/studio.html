@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HERO LOOK · ELITECH</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f6;color:#202730;font:15px/1.45 system-ui,sans-serif}
+header{background:#161b22;color:white;padding:13px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+header b{font-size:18px;letter-spacing:.04em;border-left:5px solid #fc3843;padding-left:12px}
+#id{color:#d5d9de;font-size:13px}main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(330px,1fr);gap:14px;padding:14px;max-width:1500px;margin:auto}
+article,section{border:1px solid #dae0e5;border-radius:14px;padding:16px;background:white;min-width:0}
+article{position:sticky;top:10px;align-self:start}aside{display:grid;gap:12px;min-width:0}
+h2{font-size:17px;margin:0 0 10px}p{margin:7px 0;color:#465564}button,a,select,input{font:inherit}
+button,select,a{border-radius:8px;padding:9px 12px;border:1px solid #cbd3dd;max-width:100%;background:#fff;font-weight:600;cursor:pointer;color:#192838;text-decoration:none}
+button:disabled,fieldset:disabled button{opacity:.42;cursor:default}button.active,.primary{background:#192838;color:white;border-color:#192838}button.red{background:#b71928;color:white;border-color:#b71928}
+.row{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:10px 0}label{display:block;margin:10px 0}input{max-width:100%;vertical-align:middle}input[type=checkbox]{width:17px;height:17px;accent-color:#172e3c}
+#msg{padding:10px 18px;font-weight:600;color:#134e4a;background:#dcf4ee;overflow-wrap:anywhere;position:sticky;top:0;z-index:2}
+#msg.error{background:#fee7e8;color:#a21120}#stage{display:block;max-width:100%;max-height:62vh;margin:auto;height:auto;touch-action:none;cursor:crosshair}
+small{color:#566980}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto;background:#f2f4f6;padding:10px}fieldset{border:0;padding:0;margin:0;min-width:0}summary{cursor:pointer;font-weight:650}#name{overflow-wrap:anywhere;margin-top:8px}
+[hidden]{display:none!important}@media(max-width:850px){main{grid-template-columns:1fr;padding:8px}article{position:static}#stage{max-height:48vh}section,article{padding:12px}}
+</style></head>
+<body><header><b>ELITECH / HERO LOOK</b><span id="id"></span></header>
+<div id="msg" role="status">Открываем задание…</div>
+<main><article><div class="row"><button id="orig">Исходник</button><button id="showMask" disabled>Защита</button><button id="showResult" disabled>Результат</button></div>
+<canvas id="stage" width="600" height="400" aria-label="Фото и области защиты"></canvas>
+<p id="name"></p><small id="stats"></small>
+<div class="row"><a hidden id="dlMask" download="hero-editable.png">Маска PNG</a><a hidden id="dlResult" download="hero-result.png">Результат PNG</a></div>
+<p id="legend">Голубой цвет показывает закрытые участки, включая фон. Зелёная рамка ограничивает локальную правку.</p>
+<div id="versions" style="max-height:18vh;overflow:auto"></div></article>
+<aside><section><h2>01 · HERO SELECT</h2><p id="recommend"></p>
+<select aria-label="Снимок" id="source"></select>
+<p id="note"></p><button id="copy">Создать рабочую копию</button>
+<p><small>Новый черновик с одним выбранным снимком. Для другого ракурса защита задаётся заново. При размере свыше 24 Мп длинная сторона копии уменьшается до 3300 пикселей. Оригинал остаётся в первом задании.</small></p></section>
+<section><h2>02 · HERO LOCK</h2>
+<fieldset id="local"><div class="row"><select id="mode" aria-label="Способ обработки"><option value="lighting">HERO LIGHTING · свет</option><option value="fix">LOCAL FIX · локальная правка</option></select></div>
+<p id="lightInfo">Мягкая коррекция света на исходном ракурсе. Текущая маска задания сохраняет приоритет.</p>
+<div hidden id="patchBox"><label>Исправленный файл исходного размера<input type="file" id="patch" accept="image/png,image/jpeg,image/webp"></label><p>Обведи фрагмент для переноса. Защита действует внутри рамки.</p></div>
+<select id="tool" aria-label="Инструмент"><option value="protect">Закрыть прямоугольником</option><option value="fix" id="fixOption" disabled>Участок правки</option></select>
+<div class="row"><button id="undo">Отменить рамку</button><button id="clear">Сбросить рамки</button></div>
+<button id="mask" class="primary">Показать маску</button>
+<p>Проверь логотипы, тиснение, шкалы и символы. Закрой пропуски рамкой на снимке и повтори проверку.</p>
+<label><input id="checked" type="checkbox" disabled> Я проверил маску</label>
+<button id="preview" disabled>Предпросмотр</button>
+<button id="save" class="primary" disabled>Сохранить версию</button></fieldset>
+</section>
+<section><h2>03 · HERO CAMERA</h2>
+<p>Для смены ракурса создаётся отдельный черновик. Для повтора или смены модели создай ещё один. Предыдущие версии сохраняются.</p>
+<select id="provider" aria-label="Модель"><option value="magnific">Magnific · Nano Banana + G03</option><option value="qwen">Qwen Image 3 Pro · Singapore</option></select>
+<label id="detailLabel">Дополнительный снимок той же модели<select id="detail"></select></label>
+<p id="providerNote"></p>
+<label><input type="checkbox" id="full"> Разрешаю менять весь кадр в новом черновике. Маркировку и конструкцию проверю вручную.</label>
+<button id="camera" disabled>Подготовить без запуска</button>
+<div id="external" hidden><h3 id="providerName"></h3><pre id="prompt"></pre>
+<label id="billing"><input type="checkbox" id="agree"> Подтверждаю отправку указанных файлов и один платный запрос</label>
+<button id="pay" class="red" disabled>Запустить генерацию</button><button id="poll" hidden>Проверить статус</button></div>
+</section></aside></main>
+<script type="module" src="./studio.js"></script></body></html>
